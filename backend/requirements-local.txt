@@ -1,0 +1,14 @@
+# Mode B — local Intel AI stack (Windows 11 laptop). Includes everything from the hosted list.
+# Install:  .venv\Scripts\python.exe -m pip install -r backend\requirements-local.txt
+# (the cu126 index provides the CUDA build of torch used for training on the RTX 3050;
+#  inference/demo runs on the Intel CPU + iGPU through OpenVINO)
+--extra-index-url https://download.pytorch.org/whl/cu126
+-r requirements-hosted.txt
+
+torch==2.14.1+cu126
+openvino==2026.5.1
+nncf==3.5.0
+onnx==1.23.2
+numpy==2.4.6
+psutil==7.2.2
+gymnasium==1.4.0

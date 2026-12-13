@@ -1,0 +1,9 @@
+engine,device,precision,batch,mean_ms,p95_ms,agents_per_sec,speedup_vs_pytorch,cpu_pct,model_size_mb,action_mae_vs_fp32
+pytorch_cpu,12th Gen Intel(R) Core(TM) i5-12500H,FP32,64,3.876,4.428,16510,1.0,79.9,1.421,0.0
+openvino_cpu_fp32,12th Gen Intel(R) Core(TM) i5-12500H,FP32,64,1.951,2.879,32811,1.99,62.0,1.436,0.0
+openvino_cpu_int8,12th Gen Intel(R) Core(TM) i5-12500H,INT8,64,1.196,1.531,53490,3.24,20.6,0.399,0.0051
+openvino_igpu_fp16,Intel(R) UHD Graphics (iGPU) [GPU.0],FP16,64,1.69,2.014,37878,2.29,15.7,0.734,0.00056
+pytorch_cpu,12th Gen Intel(R) Core(TM) i5-12500H,FP32,128,6.209,6.947,20617,1.0,79.1,1.421,0.0
+openvino_cpu_fp32,12th Gen Intel(R) Core(TM) i5-12500H,FP32,128,3.452,4.242,37081,1.8,52.4,1.436,0.0
+openvino_cpu_int8,12th Gen Intel(R) Core(TM) i5-12500H,INT8,128,1.919,2.878,66705,3.24,25.4,0.399,0.00635
+openvino_igpu_fp16,Intel(R) UHD Graphics (iGPU) [GPU.0],FP16,128,2.168,2.467,59029,2.86,17.2,0.734,0.00054

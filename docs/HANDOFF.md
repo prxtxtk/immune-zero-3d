@@ -4,6 +4,52 @@ Updated after every slice. Newest entry on top.
 
 ---
 
+## Slice 1C — ML Policy + Training + OpenVINO + Benchmark  ✅ (2026-12-13)
+
+**Reproduce (≈ 8 min total):**
+```
+.venv\Scripts\python.exe -m ml.train_rl          # BC + PPO on CUDA -> ml/models/swarm_policy.pt
+.venv\Scripts\python.exe -m ml.export_openvino   # ONNX + IR FP32/FP16/INT8 + accuracy checks
+.venv\Scripts\python.exe -m ml.benchmark         # -> docs/benchmarks.csv + Markdown table
+```
+Checks: `python ml/model.py` (354,180 params), `python ml/grid_encoder.py` (NumPy↔torch parity + timing), `python -m ml.env` (env speed + gym wrapper).
+
+### Files
+- `ml/model.py` — `SwarmSpatialPolicy` exactly per §7 (3 conv + 3 FC, Tanh) = **354,180 params**; `ValueNet` critic (training only).
+- `ml/grid_encoder.py` — single source of truth for observations. NumPy `encode()` (server) + batched torch `encode_torch()` (training), parity **4.8e-7**. Ch0 player blob ∪ soft wall, ch1 threats swept 0–0.3 s, ch2 density of each agent's **24 nearest** allies; scalars per §7 (`resist_match` = resist ≥ 0 and == player stance).
+- `ml/env.py` — `SwarmArenaVec` (E arenas × M agents in torch, 20 Hz, scripted T-Cell player with slash fronts + reflected bolts, shaped reward: approach, engagement ring, flank vs frontal cone, clumping, threat hits, suicide charges, aggression/dodge shaping) + `teacher_actions()` (vectorised port of the client heuristic) + `SwarmArenaGymEnv` (gymnasium.Env).
+- `ml/train_rl.py` — BC (40k teacher-labelled samples, 25% exploratory steps) → PPO (GAE, clip 0.2, learnable σ, separate critic, small BC anchor), saves the better of BC/PPO by fixed-seed evaluation.
+- `ml/export_openvino.py` — legacy TorchScript ONNX export (`dynamo=False`; torch 2.14 defaults to dynamo which needs onnxscript), opset 17, IR reshaped to batch **[1..128]**; FP32 saved with `compress_to_fp16=False` (OV saves FP16 by default!); NNCF INT8 with 200 real encoded arena batches; accuracy on 50 held-out batches.
+- `ml/benchmark.py` — 20 warm-up + 200 timed sync inferences per engine at B=64/128, `perf_counter` latency, `psutil` CPU %, MAE vs PyTorch FP32 on the same batch. iGPU picked by `DEVICE_TYPE == INTEGRATED` → **GPU.0 (UHD)**, never GPU.1 (NVIDIA).
+- `backend/requirements-local.txt` — pinned local stack (`-r requirements-hosted.txt` + torch 2.14.1+cu126, openvino 2026.5.1, nncf 3.5.0, onnx 1.23.2, numpy 2.4.6, psutil 7.2.2, gymnasium 1.4.0).
+- `docs/train_log.json`, `docs/export_report.json` — copies of the measured training/export reports (models themselves stay gitignored in `ml/models/`).
+
+### Measured results (this laptop)
+Training (RTX 3050, 411 s total; BC 15 s, PPO 80 iterations / 5.2 M transitions in 350 s). Fixed-seed eval, reward/step:
+teacher **+0.0006**, BC **−0.0164**, PPO **−0.0018** (chosen). PPO: in-ring 0.198 (teacher 0.213), clump 0.51 (0.43), suicide-charge 0.033 (0.041), hits 9.5 / 1k agent-steps (7.9). Honest read: PPO recovers almost all of the teacher's quality from a BC start and charges less suicidally, but is not yet better than the scripted teacher; BC val MSE plateaus ≈ 0.05 (teacher's ±1 dodge flag is discontinuous).
+
+Export: PyTorch vs OV FP32 max |Δ| 4.1e-6 · FP16 MAE 7.7e-5 · **INT8 MAE mean 0.0083, worst batch 0.0198 (< 0.05 ✅)** · sizes FP32 1.40 MB / FP16 0.72 MB / INT8 0.39 MB.
+
+| Engine | B | Mean ms | P95 ms | Agents/s | Speedup | CPU % |
+|---|---:|---:|---:|---:|---:|---:|
+| pytorch_cpu | 64 | 3.876 | 4.428 | 16,510 | 1.00× | 79.9 |
+| openvino_cpu_fp32 | 64 | 1.951 | 2.879 | 32,811 | 1.99× | 62.0 |
+| openvino_cpu_int8 | 64 | 1.196 | 1.531 | 53,490 | 3.24× | 20.6 |
+| openvino_igpu_fp16 (UHD) | 64 | 1.690 | 2.014 | 37,878 | 2.29× | 15.7 |
+| pytorch_cpu | 128 | 6.209 | 6.947 | 20,617 | 1.00× | 79.1 |
+| openvino_cpu_fp32 | 128 | 3.452 | 4.242 | 37,081 | 1.80× | 52.4 |
+| openvino_cpu_int8 | 128 | 1.919 | 2.878 | 66,705 | 3.24× | 25.4 |
+| openvino_igpu_fp16 (UHD) | 128 | 2.168 | 2.467 | 59,029 | 2.86× | 17.2 |
+
+Encoder (NumPy, this CPU): B=64 ≤ 1.0 ms and B=128 ≤ 1.95 ms with ≤ 8 threats; worst case B=128 × 32 threats = 5.3 ms.
+
+### Notes for Slice 2
+- Use `ml.grid_encoder.encode(player, bullets, agents)` verbatim; map actions straight back by agent id.
+- CPU % is system-wide `psutil.cpu_percent()` over the timed window (includes other processes).
+- Compile GPU with `CACHE_DIR = ml/models/ov_cache` (first GPU compile is slow; cached after).
+
+---
+
 ## Slice 1B — Hosted-safe Backend + DB  ✅ (2026-12-13)
 
 **Verify:** `$env:LOCAL_INTEL_MODE='false'; .venv\Scripts\python.exe -m pytest tests\test_api.py -v` → **24 passed**, exit 0.
