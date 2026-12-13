@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Segoe UI", "Inter", system-ui, sans-serif;
+  --color-cyanx: #22e6ff;
+  --color-amberx: #ffb020;
+  --color-emeraldx: #2bff88;
+  --color-crimsonx: #ff2a4a;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  font-family: var(--font-display);
+}
+
+canvas {
+  display: block;
+  cursor: crosshair;
+}
+
+.hud-panel {
+  background: linear-gradient(160deg, rgba(10, 16, 34, 0.78), rgba(6, 9, 20, 0.62));
+  border: 1px solid rgba(120, 200, 255, 0.16);
+  backdrop-filter: blur(6px);
+  border-radius: 10px;
+}
+
+.bar-track {
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  position: relative;
+}
+
+.bar-fill {
+  height: 100%;
+  transition: width 90ms linear;
+}
+
+.float-text {
+  position: absolute;
+  left: 0;
+  top: 0;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  text-shadow: 0 0 8px currentColor, 0 2px 2px rgba(0, 0, 0, 0.8);
+  will-change: transform, opacity;
+}
+
+.banner-in {
+  animation: bannerIn 260ms ease-out;
+}
+
+@keyframes bannerIn {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(1.06);
+    letter-spacing: 0.5em;
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.vignette-hurt {
+  background: radial-gradient(ellipse at center, transparent 55%, rgba(255, 30, 60, 0.45) 100%);
+}
