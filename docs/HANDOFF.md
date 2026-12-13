@@ -4,6 +4,43 @@ Updated after every slice. Newest entry on top.
 
 ---
 
+## Slice 2 — Local Intel WebSocket Server  ✅ (2026-12-13)
+
+**Verify:**
+- `$env:LOCAL_INTEL_MODE='true'; .venv\Scripts\python.exe -m pytest tests\test_ws_swarm.py -v` → **11 passed** (all 4 engines at B=64)
+- `$env:LOCAL_INTEL_MODE='false'; .venv\Scripts\python.exe -m pytest tests -q` → 24 passed, WS file skipped
+- Run: `$env:LOCAL_INTEL_MODE='true'; .venv\Scripts\python.exe -m uvicorn backend.main:app --port 8000`
+
+### What exists
+- `backend/intel_swarm.py` (imported only inside the `LOCAL_INTEL_MODE` guard): `mount(app)` adds **WS `/ws/swarm`**, `available_engines()` lists engines whose artifacts + device exist.
+  - Engines built lazily on first use and cached: `pytorch_cpu`, `openvino_cpu_fp32`, `openvino_cpu_int8`, `openvino_igpu_fp16` (iGPU chosen by `DEVICE_TYPE == INTEGRATED` → GPU.0 UHD).
+  - OpenVINO via `ov.AsyncInferQueue`, `PERFORMANCE_HINT=LATENCY`, `CACHE_DIR = ml/models/ov_cache` (override `OV_CACHE_DIR`).
+  - Live switching per message (`"engine"`); omitting it keeps the last choice; unknown engine → `DEFAULT_ENGINE` (`openvino_cpu_int8`) + `"warning"`.
+  - Per tick: NumPy `ml.grid_encoder.encode` (same math as training) → inference in a worker thread (`asyncio.to_thread`, global lock so engines don't fight over CPU/iGPU) → `actions [[id, move_x, move_z, aggression, dodge]]` + telemetry `infer_ms, encode_ms, batch_size, tick_fps, cpu_pct, engine, device` — all measured (`perf_counter`, `psutil.cpu_percent`, real inter-message interval).
+  - Robustness: agents capped at 128 (IR range), bullets at 32, empty agents → `[]`, malformed JSON / bad shapes / non-finite values → `{"error": ...}` and the socket stays open.
+- `tests/test_ws_swarm.py` — health lists 4 engines; per-engine B=64 contract (ids mapped back, actions in [-1,1], telemetry keys/values, iGPU never NVIDIA); cross-engine MAE vs PyTorch < 0.05; live switching on one socket; 128 cap + truncation; empty batch; unknown-engine fallback; malformed messages. Module auto-skips unless `LOCAL_INTEL_MODE=true` and models exist.
+- `tests/test_api.py` hosted-mode health assertion now skips under local mode so the full suite runs in either mode.
+- `backend/requirements-local.txt` + `websockets==17.4` — **uvicorn needs it to serve WS** (TestClient didn't reveal this; the live check did). Hosted list unchanged (no WS needed there).
+
+### Measured
+AsyncInferQueue split (1 vs 2 parallel requests, mean ms): CPU FP32 B64 2.06 vs 2.26, B128 3.26 vs 3.61 · CPU INT8 B64 1.10 vs 1.10, B128 1.61 vs 1.75 · iGPU FP16 B64 1.82 vs 3.31, B128 2.47 vs 3.68 → **1 request, no splitting** for every engine (`QUEUE_PLAN`).
+
+Live uvicorn, real socket, B=64 at ~20 Hz (client-paced; tick_fps 18.1–18.3):
+
+| Engine | infer ms | round-trip p50 ms |
+|---|---:|---:|
+| pytorch_cpu | 4.10 | 10.14 |
+| openvino_cpu_fp32 | 3.01 | 8.28 |
+| openvino_cpu_int8 | 1.98 | 7.44 |
+| openvino_igpu_fp16 (UHD) | 2.34 | 7.63 |
+
+`cpu_pct` is system-wide since the previous tick, so between 20 Hz ticks it reads low for OpenVINO (1–5%) and high for PyTorch (~70%, its thread pool spins).
+
+### Next (Slice 3)
+Frontend `IntelWebSocketSwarmProvider` speaks exactly this protocol: send `{engine, player, bullets, agents}` at 20 Hz, map `actions` by id (resist_type −1 = unmutated is already supported).
+
+---
+
 ## Slice 1C — ML Policy + Training + OpenVINO + Benchmark  ✅ (2026-12-13)
 
 **Reproduce (≈ 8 min total):**

@@ -12,3 +12,5 @@ onnx==1.23.2
 numpy==2.4.6
 psutil==7.2.2
 gymnasium==1.4.0
+# uvicorn needs a WebSocket implementation to serve WS /ws/swarm (local mode only)
+websockets==17.4

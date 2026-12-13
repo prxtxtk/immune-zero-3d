@@ -50,6 +50,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
 # ---------------------------------------------------------------- health
 
 
+@pytest.mark.skipif(os.getenv("LOCAL_INTEL_MODE", "false").lower() == "true", reason="hosted-mode assertion")
 def test_health_reports_hosted_mode(client: TestClient) -> None:
     r = client.get("/api/health")
     assert r.status_code == 200
