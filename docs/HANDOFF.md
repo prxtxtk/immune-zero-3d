@@ -4,6 +4,26 @@ Updated after every slice. Newest entry on top.
 
 ---
 
+## Slice 1A.2 — Third-person camera + articulated models  ✅ (2026-12-13)
+
+**Verify:** `cd frontend; npm run build` → exit 0, zero TypeScript errors.
+
+### What changed (all gameplay / AMR / SwarmProvider interfaces unchanged)
+- **Camera (`GameEngine.ts`)**: over-the-shoulder chase cam — FOV 58, boom 8.5, height 3.4, right shoulder 0.8, look-ahead at y 1.6. Pointer Lock on canvas click / Begin / Resume; Esc releases the cursor → auto-pause with a RESUME button. Mouse orbit yaw/pitch. **Lock-on `F` / middle-click** (boss first, else best enemy in view; hops to the next target when one dies; auto-locks the boss on spawn). FOV punch 58→65 on dash + Mikiri, pull-back recoil on deflect/guard, low-angle close zoom on deathblows.
+- **Movement (`Player.ts`)**: WASD is camera-relative; attacks/guard face the camera (or lock target); free running faces the move direction. `Player.update` signature is now `(dt, input, camYaw, lockYaw|null, stance, tryDeathblow)`.
+- **`game/Models.ts` (new)**: `PlayerModel` (~2.0 u cyber-samurai: tapered slate torso, stance-coloured spine core, pauldrons, kabuto helmet + optic slit, articulated arms/legs with run stride / dash lean / jump tuck, 3-segment velocity-lagged energy scarf, 2.5 u Phage-Katana with `BladeTrail` ribbon, 3 slash arcs — diagonal, rising cleave, 360° spin finisher — and a diagonal cross-chest guard with gold parry flare); merged-geometry swarmer (~1.7 u spiked stalker, twin scythes) and spore-shooter for `InstancedMesh`; `EliteRig` (~2.5 u horned blade-pathogen, blade raised overhead during the 0.42 s telegraph).
+- **Swarm (`SwarmManager.ts`)**: vertex-coloured merged geometries (dark chitin vs glowing parts take the instance tint), wind-up rear-back / strike lunge tilt; up to 4 elites drawn with `EliteRig`, overflow falls back to an instanced elite mesh. New lock helpers `findLockTarget / isAlive / idOf / centerY`.
+- **Boss (`Boss.ts`)**: ~5.5 u biomechanical colossus — legs, ribcage rings around a glowing core, crown, claw arm, massive energy cleaver whose edge carries the telegraph colour; per-state poses (overhead + side combo, drawn-back thrust, crouched 360° sweep, summon, kneeling stagger, collapse). 6 plates now orbit at chest height.
+- **Environment**: 12 translucent bio-vascular pillars with glowing veins + bulbs, 6 membrane arches, dark outer tissue ground to r=160, 9 distant giant cells in fog, `FogExp2(0.018)` (floor shader fogs to match), GPU-animated spore points (900). PixelRatio ≤1.5 and half-res bloom kept.
+- The top-down ground crescent is now a faint reach hint; the katana ribbon trail carries the slash read.
+
+### Verified in browser pane
+- No console errors; scripted checks: guard pose blade up-left across the chest with the hand on the right; slash + trail in slow-mo; boss lock-on held through intro; boss cycles idle/combo windup/strike/recover with lock framing.
+- Stress test 128 swarmers: **142.8 FPS avg, worst frame 14.1 ms** over 5 s (pane at display cap; GPU used by the pane not confirmed — must re-measure on Intel UHD only).
+- **Not verified:** pointer-lock mouse-look by hand (synthetic events can't drive it), feel/sensitivity, a full human play-through.
+
+---
+
 ## Slice 1A — Three.js Sekiro-style Combat Game  ✅ (2026-12-13)
 
 **Verify:** `cd frontend; npm run build` → exit 0 (tsc strict + vite). Dev server: `npm --prefix frontend run dev` → http://localhost:5173 (also `.claude/launch.json` → `frontend-dev`).

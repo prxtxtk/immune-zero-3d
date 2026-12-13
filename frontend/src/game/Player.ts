@@ -1,15 +1,16 @@
 import * as THREE from 'three';
 import type { Input } from './Input';
+import { PlayerModel } from './Models';
 import { STANCES } from './Weapons';
-import { ARENA_RADIUS, STANCE_COLORS, angleDiff, clamp, glowMaterial, type AttackKind, type Outcome } from './types';
+import { ARENA_RADIUS, STANCE_COLORS, angleDiff, clamp, type AttackKind, type Outcome } from './types';
 
-const MOVE_SPEED = 8.5;
-const GUARD_SPEED = 3.4;
+const MOVE_SPEED = 8.0;
+const GUARD_SPEED = 3.2;
 const DASH_SPEED = 25;
 const DASH_TIME = 0.2; // i-frames (CLAUDE.md §5)
 const DASH_COOLDOWN = 0.6;
 const JUMP_TIME = 0.45; // airtime
-const JUMP_HEIGHT = 2.3;
+const JUMP_HEIGHT = 2.1;
 const MAX_HP = 100;
 const MAX_POSTURE = 100;
 
@@ -22,9 +23,11 @@ export interface SlashEvent {
   id: number;
 }
 
-/** T-Cell Ronin: footwork, 3-hit Phage-Blade combo, deflect/guard, Mikiri dash, jump + plunge. */
+/**
+ * T-Cell Ronin: camera-relative footwork, 3-hit Phage-Katana combo, deflect/guard,
+ * Mikiri dash, jump + plunge. Visuals live in `PlayerModel`.
+ */
 export class Player {
-  readonly group = new THREE.Group();
   readonly pos = new THREE.Vector3();
   readonly vel = new THREE.Vector3();
   yaw = 0;
@@ -54,81 +57,44 @@ export class Player {
   private hurtT = 0;
   private postureIdle = 0;
   private time = 0;
+  private parryFlash = 0;
+  private prevYaw = 0;
   /** Seconds the player is locked in a deathblow animation. */
   lockT = 0;
 
-  /** Set by the engine each frame. */
+  /** Set by the engine. */
   onSlash: (e: SlashEvent) => void = () => {};
   onPlunge: (x: number, z: number) => void = () => {};
   onDash: () => void = () => {};
   onJump: () => void = () => {};
 
-  private readonly body: THREE.Mesh;
-  private readonly blade: THREE.Mesh;
-  private readonly bladeMat: THREE.MeshBasicMaterial;
-  private readonly shield: THREE.Mesh;
-  private readonly shieldMat: THREE.MeshBasicMaterial;
+  readonly model: PlayerModel;
   private readonly shadow: THREE.Mesh;
   private readonly light: THREE.PointLight;
   private readonly ghosts: THREE.Mesh[] = [];
   private readonly ghostT = new Float32Array(3);
-  private shieldFlash = 0;
   private readonly tmp = new THREE.Vector3();
+  private readonly stanceCol = new THREE.Color();
 
   constructor(scene: THREE.Scene) {
-    const bodyMat = glowMaterial(0.3, { color: 0x18c8f0 });
-    this.body = new THREE.Mesh(new THREE.IcosahedronGeometry(0.62, 2), bodyMat);
-    this.body.position.y = 0.9;
-    this.group.add(this.body);
+    this.model = new PlayerModel(scene);
 
-    // TCR receptor spikes
-    const spikeGeo = new THREE.ConeGeometry(0.09, 0.42, 5);
-    const spikeMat = glowMaterial(0.7, { color: 0x7ff0ff });
-    for (let i = 0; i < 10; i++) {
-      const s = new THREE.Mesh(spikeGeo, spikeMat);
-      const a = (i / 10) * Math.PI * 2;
-      const tilt = i % 2 ? 0.35 : -0.25;
-      s.position.set(Math.cos(a) * 0.62, 0.9 + tilt * 0.8, Math.sin(a) * 0.62);
-      s.lookAt(Math.cos(a) * 2, 0.9 + tilt * 3, Math.sin(a) * 2);
-      s.rotateX(Math.PI / 2);
-      this.group.add(s);
-    }
-
-    // Phage-Blade
-    this.bladeMat = new THREE.MeshBasicMaterial({ color: 0x22e6ff, toneMapped: false });
-    this.blade = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.05, 1.7), this.bladeMat);
-    this.blade.position.set(0.62, 0.95, 0.75);
-    this.group.add(this.blade);
-
-    // Guard hex shield
-    this.shieldMat = new THREE.MeshBasicMaterial({
-      color: 0x88f4ff,
-      transparent: true,
-      opacity: 0.0,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    });
-    this.shield = new THREE.Mesh(new THREE.CircleGeometry(0.95, 6), this.shieldMat);
-    this.shield.position.set(0, 0.95, 0.85);
-    this.group.add(this.shield);
-
-    this.light = new THREE.PointLight(0x40e8ff, 10, 12, 1.6);
-    this.light.position.y = 2.2;
-    this.group.add(this.light);
-    scene.add(this.group);
+    this.light = new THREE.PointLight(0x40e8ff, 9, 11, 1.6);
+    this.light.position.set(0, 3.2, -0.6);
+    this.model.root.add(this.light);
 
     // blob shadow stays on the ground while jumping
     this.shadow = new THREE.Mesh(
-      new THREE.CircleGeometry(0.7, 24),
-      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.45, depthWrite: false }),
+      new THREE.CircleGeometry(0.6, 24),
+      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.5, depthWrite: false }),
     );
     this.shadow.rotation.x = -Math.PI / 2;
     this.shadow.position.y = 0.03;
     scene.add(this.shadow);
 
-    const ghostGeo = new THREE.OctahedronGeometry(0.7, 0);
+    // dash afterimages
+    const ghostGeo = new THREE.CapsuleGeometry(0.32, 1.2, 3, 8);
+    ghostGeo.translate(0, 1.0, 0);
     for (let i = 0; i < 3; i++) {
       const g = new THREE.Mesh(
         ghostGeo,
@@ -166,6 +132,7 @@ export class Player {
     this.pos.set(0, 0, 6);
     this.vel.set(0, 0, 0);
     this.yaw = Math.PI;
+    this.prevYaw = this.yaw;
     this.hp = MAX_HP;
     this.posture = 0;
     this.dead = false;
@@ -175,37 +142,46 @@ export class Player {
     this.plungeQueued = false;
     this.slashFired = true;
     this.comboIdx = 0;
-    this.group.visible = true;
-    this.group.scale.setScalar(1);
+    this.parryFlash = 0;
+    this.model.root.visible = true;
+    this.model.trail.reset();
   }
 
   /**
-   * @param aimX/aimZ  world point to face (mouse ground hit or lock-on target)
-   * @param stance     active stance index (blade color / deflect window)
+   * @param camYaw   camera heading: WASD is relative to it (W = camera forward)
+   * @param lockYaw  yaw toward the locked target, or null when free
+   * @param stance   active stance index (blade color / deflect window)
    * @param tryDeathblow engine hook: returns true if LMB was consumed by a deathblow
    */
-  update(dt: number, input: Input, aimX: number, aimZ: number, stance: number, tryDeathblow: () => boolean): void {
+  update(dt: number, input: Input, camYaw: number, lockYaw: number | null, stance: number, tryDeathblow: () => boolean): void {
     this.time += dt;
-    if (this.dead) {
-      this.group.scale.multiplyScalar(Math.exp(-dt * 3));
-      return;
-    }
     this.dashCd -= dt;
     this.comboWindow -= dt;
     this.postureIdle += dt;
-    this.shieldFlash = Math.max(0, this.shieldFlash - dt * 4);
+    this.parryFlash = Math.max(0, this.parryFlash - dt * 4);
     if (this.hurtT > 0) this.hurtT -= dt;
     if (this.lockT > 0) this.lockT -= dt;
 
+    if (this.dead) {
+      this.vel.multiplyScalar(Math.exp(-dt * 6));
+      this.updateVisuals(dt, stance);
+      return;
+    }
+
     const canAct = this.hurtT <= 0 && this.lockT <= 0;
 
-    // --- movement intent (camera looks toward -Z, so W = -Z)
-    let mx = 0;
-    let mz = 0;
-    if (input.anyDown('KeyW', 'ArrowUp')) mz -= 1;
-    if (input.anyDown('KeyS', 'ArrowDown')) mz += 1;
-    if (input.anyDown('KeyA', 'ArrowLeft')) mx -= 1;
-    if (input.anyDown('KeyD', 'ArrowRight')) mx += 1;
+    // --- camera-relative movement intent
+    let fwd = 0;
+    let strafe = 0;
+    if (input.anyDown('KeyW', 'ArrowUp')) fwd += 1;
+    if (input.anyDown('KeyS', 'ArrowDown')) fwd -= 1;
+    if (input.anyDown('KeyA', 'ArrowLeft')) strafe -= 1;
+    if (input.anyDown('KeyD', 'ArrowRight')) strafe += 1;
+    const fx = Math.sin(camYaw);
+    const fz = Math.cos(camYaw);
+    // right vector of forward (sin, cos) is (-cos, sin)
+    let mx = fx * fwd - fz * strafe;
+    let mz = fz * fwd + fx * strafe;
     const ml = Math.hypot(mx, mz);
     if (ml > 0) {
       mx /= ml;
@@ -219,6 +195,7 @@ export class Player {
       this.deflectPenalty = this.time - this.lastGuardPress < 0.38 ? Math.min(0.7, this.deflectPenalty + 0.35) : 0;
       this.guardStart = this.time;
       this.lastGuardPress = this.time;
+      if (lockYaw === null) this.yaw = camYaw;
     }
     this.guarding = wantGuard;
 
@@ -252,6 +229,8 @@ export class Player {
         input.consume('Mouse0', 1);
       } else if (this.dashT <= 0 && !this.guarding && (this.slashT <= 0 || this.slashT < this.slashDur * 0.3)) {
         input.consume('Mouse0', 1);
+        // attack toward the lock target, else where the camera looks
+        this.yaw = lockYaw ?? camYaw;
         this.startSlash(stance);
       }
     }
@@ -259,13 +238,13 @@ export class Player {
     // --- velocity
     let speed = MOVE_SPEED;
     if (this.guarding) speed = GUARD_SPEED;
-    if (this.slashT > 0) speed *= 0.4;
+    if (this.slashT > 0) speed *= 0.35;
     if (!canAct) speed = 0;
     if (this.dashT > 0) {
       this.dashT -= dt;
       this.vel.set(this.dashDir.x * DASH_SPEED, 0, this.dashDir.y * DASH_SPEED);
     } else {
-      const k = 1 - Math.exp(-dt * (ml > 0 ? 16 : 11));
+      const k = 1 - Math.exp(-dt * (ml > 0 ? 14 : 10));
       this.vel.x += (mx * speed - this.vel.x) * k;
       this.vel.z += (mz * speed - this.vel.z) * k;
     }
@@ -293,12 +272,14 @@ export class Player {
       }
     }
 
-    // --- facing
-    if (this.dashT <= 0) {
-      const target = Math.atan2(aimX - this.pos.x, aimZ - this.pos.z);
-      const turn = this.slashT > 0 ? 9 : 20;
-      this.yaw += angleDiff(this.yaw, target) * (1 - Math.exp(-dt * turn));
-    }
+    // --- facing: lock target > combat (camera) > run direction
+    let targetYaw = this.yaw;
+    if (lockYaw !== null) targetYaw = lockYaw;
+    else if (this.slashT > 0 || this.guarding) targetYaw = this.yaw;
+    else if (this.dashT > 0) targetYaw = Math.atan2(this.dashDir.x, this.dashDir.y);
+    else if (ml > 0) targetYaw = Math.atan2(mx, mz);
+    const turn = this.slashT > 0 ? 10 : 14;
+    this.yaw += angleDiff(this.yaw, targetYaw) * (1 - Math.exp(-dt * turn));
 
     // --- slash timeline
     if (this.slashT > 0) {
@@ -362,12 +343,12 @@ export class Player {
         if (this.time - this.guardStart <= window) {
           this.posture = Math.min(MAX_POSTURE - 1, this.posture + postureDmg * 0.12);
           this.postureIdle = 0;
-          this.shieldFlash = 1;
+          this.parryFlash = 1;
           return 'deflect';
         }
         this.posture += postureDmg;
         this.postureIdle = 0;
-        this.shieldFlash = 0.5;
+        this.parryFlash = 0.35;
         if (this.posture >= MAX_POSTURE) {
           this.posture = MAX_POSTURE * 0.5;
           this.hp -= hpDmg * 0.5;
@@ -416,43 +397,44 @@ export class Player {
     this.yaw = Math.atan2(dx, dz);
     this.vel.set(0, 0, 0);
     this.lockT = 0.3;
-    this.slashT = 0;
+    // play the cleave as the execution swing
+    this.comboIdx = 1;
+    this.slashDur = 0.3;
+    this.slashT = 0.3;
+    this.slashFired = true;
   }
 
   private updateVisuals(dt: number, stance: number): void {
-    this.group.position.set(this.pos.x, this.y, this.pos.z);
-    this.group.rotation.y = this.yaw;
-    const pulse = 1 + Math.sin(this.time * 6) * 0.03;
-    this.body.scale.setScalar(this.dashT > 0 ? 0.8 : pulse);
-    this.body.rotation.y += dt * 1.5;
+    const m = this.model;
+    m.root.position.set(this.pos.x, this.y, this.pos.z);
+    m.root.rotation.y = this.yaw;
+    const speed = Math.hypot(this.vel.x, this.vel.z);
+    const fwd = speed > 0.1 ? (Math.sin(this.yaw) * this.vel.x + Math.cos(this.yaw) * this.vel.z) / speed : 0;
+    const turnRate = dt > 0 ? angleDiff(this.prevYaw, this.yaw) / dt : 0;
+    this.prevYaw = this.yaw;
+    this.stanceCol.setHex(STANCE_COLORS[stance]);
+    m.animate({
+      dt,
+      t: this.time,
+      speed,
+      fwd,
+      dashing: this.dashT > 0,
+      y: this.y,
+      guarding: this.guarding,
+      slash: this.slashT > 0 ? 1 - this.slashT / this.slashDur : -1,
+      combo: this.comboIdx,
+      hurt: this.hurtT > 0,
+      parryFlash: this.parryFlash,
+      dead: this.dead,
+      stanceColor: this.stanceCol,
+      turnRate,
+    });
 
-    // blade swing animation
-    this.bladeMat.color.setHex(STANCE_COLORS[stance]).multiplyScalar(2.2);
-    if (this.slashT > 0) {
-      const prog = 1 - this.slashT / this.slashDur;
-      const side = this.comboIdx % 2 === 0 ? 1 : -1;
-      const a = side * (1.3 - prog * 2.6);
-      this.blade.position.set(Math.sin(a) * 0.9, 0.95, Math.cos(a) * 0.9);
-      this.blade.rotation.y = a;
-    } else if (this.guarding) {
-      this.blade.position.set(0, 1.05, 0.8);
-      this.blade.rotation.y = Math.PI / 2;
-    } else {
-      this.blade.position.set(0.62, 0.95, 0.6);
-      this.blade.rotation.y = 0.25;
-    }
-
-    const shieldTarget = this.guarding ? 0.35 : 0;
-    this.shieldMat.opacity += (Math.max(shieldTarget, this.shieldFlash) - this.shieldMat.opacity) * Math.min(1, dt * 20);
-    this.shieldMat.color.setHex(this.shieldFlash > 0.6 ? 0xffd34d : 0x88f4ff).multiplyScalar(1.5);
-    this.shield.visible = this.shieldMat.opacity > 0.01;
-
-    this.light.intensity = 10 + (this.hurtT > 0 ? 30 : 0);
-    this.light.color.setHex(this.hurtT > 0 ? 0xff3355 : 0x40e8ff);
+    this.light.intensity = 9 + (this.hurtT > 0 ? 30 : 0) + this.parryFlash * 25;
+    this.light.color.setHex(this.hurtT > 0 ? 0xff3355 : this.parryFlash > 0.5 ? 0xffd34d : 0x40e8ff);
 
     this.shadow.position.set(this.pos.x, 0.03, this.pos.z);
-    const ss = 1 - Math.min(0.6, this.y / 4);
-    this.shadow.scale.setScalar(ss);
+    this.shadow.scale.setScalar(1 - Math.min(0.6, this.y / 4));
 
     for (let i = 0; i < 3; i++) {
       const g = this.ghosts[i];
@@ -460,15 +442,16 @@ export class Player {
         this.ghostT[i] += dt;
         if (this.ghostT[i] > 0) {
           g.visible = true;
-          g.position.set(this.pos.x, this.y + 0.9, this.pos.z);
+          g.position.set(this.pos.x, this.y, this.pos.z);
+          g.rotation.y = this.yaw;
+          (g.material as THREE.MeshBasicMaterial).color.copy(this.stanceCol);
           this.ghostT[i] = 0.0001;
         }
       } else if (this.ghostT[i] > 0) {
         this.ghostT[i] += dt;
         const k = this.ghostT[i] / 0.35;
-        const mat = g.material as THREE.MeshBasicMaterial;
-        mat.opacity = Math.max(0, 0.6 * (1 - k));
-        g.scale.setScalar(1 + k * 0.4);
+        (g.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.5 * (1 - k));
+        g.scale.setScalar(1 + k * 0.25);
         if (k >= 1) {
           g.visible = false;
           this.ghostT[i] = 0;

@@ -13,9 +13,31 @@ import { ParticleFX } from './ParticleFX';
 import { Player, type SlashEvent } from './Player';
 import { SwarmManager, type SlashResult } from './SwarmManager';
 import { STANCES, Weapons } from './Weapons';
-import { ARENA_RADIUS, EnemyType, STANCE_COLORS, STANCE_CSS, type AttackKind, type CombatHost, type EnemyTypeId, type Outcome } from './types';
+import {
+  ARENA_RADIUS,
+  EnemyType,
+  STANCE_COLORS,
+  STANCE_CSS,
+  angleDiff,
+  clamp,
+  type AttackKind,
+  type CombatHost,
+  type EnemyTypeId,
+  type Outcome,
+} from './types';
 
-const CAM_OFFSET = new THREE.Vector3(0, 26, 22);
+// third-person over-the-shoulder rig
+const CAM_FOV = 58;
+const CAM_FOV_PUNCH = 65;
+const CAM_DIST = 8.5;
+const CAM_HEIGHT = 3.4;
+const CAM_SHOULDER = 0.8;
+const CAM_LOOK_Y = 1.6;
+const CAM_LOOK_AHEAD = 3.0;
+/** pitch that puts the camera at CAM_HEIGHT with the boom pivoting at CAM_LOOK_Y */
+const CAM_PITCH0 = Math.asin((CAM_HEIGHT - CAM_LOOK_Y) / CAM_DIST);
+const MOUSE_SENS = 0.0024;
+const LOCK_RANGE = 24;
 
 interface SpawnRule {
   type: EnemyTypeId;
@@ -70,8 +92,9 @@ function makeWaves(): WaveDef[] {
 }
 
 type GameState = 'menu' | 'playing' | 'paused' | 'ended';
+type LockTarget = { kind: 'boss' } | { kind: 'swarm'; slot: number; id: number };
 
-/** Owns the Three.js scene, the 60 FPS loop, combat routing, waves and camera. */
+/** Owns the Three.js scene, the 60 FPS loop, combat routing, waves and the third-person camera. */
 export class GameEngine implements CombatHost {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
@@ -96,7 +119,7 @@ export class GameEngine implements CombatHost {
   private waveTime = 0;
   /** Stress-test mode pauses the mission spawner. */
   stressMode = false;
-  private lockOn = false;
+  private lock: LockTarget | null = null;
   private endT = -1;
   private victory = false;
 
@@ -106,19 +129,27 @@ export class GameEngine implements CombatHost {
   private shakeAmt = 0;
   private readonly shakeDir = new THREE.Vector2();
 
+  // camera rig state
+  private camYaw = Math.PI;
+  private camPitch = CAM_PITCH0;
+  private fovKick = 0;
+  private recoil = 0;
+  private readonly camLook = new THREE.Vector3();
+  private readonly camDesired = new THREE.Vector3();
+  private readonly lookDesired = new THREE.Vector3();
+  private readonly lockPos = new THREE.Vector3();
+  private readonly look2 = new THREE.Vector2();
+  private readonly lockMarker: THREE.Mesh;
+  private hadPointerLock = false;
+
   private readonly stats = { deflects: 0, mikiris: 0, deathblows: 0 };
   private fps = 60;
   private lastNow = 0;
 
   private readonly floorMat: THREE.ShaderMaterial;
   private readonly rimMat: THREE.MeshBasicMaterial;
-  private readonly motes: THREE.Points;
-  private readonly raycaster = new THREE.Raycaster();
-  private readonly ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  private readonly aim = new THREE.Vector3();
-  private readonly camTarget = new THREE.Vector3();
-  private readonly camDesired = new THREE.Vector3();
-  private readonly tmpV = new THREE.Vector3();
+  private readonly sporeMat: THREE.ShaderMaterial;
+  private readonly pillarMats: THREE.MeshBasicMaterial[] = [];
   private readonly slashOut: SlashResult = { hits: 0, resisted: 0, effective: 0 };
 
   constructor(stage: HTMLElement, hudRoot: HTMLElement) {
@@ -126,24 +157,25 @@ export class GameEngine implements CombatHost {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.1;
     stage.appendChild(this.renderer.domElement);
 
     this.scene.background = new THREE.Color(0x060914);
-    this.scene.fog = new THREE.FogExp2(0x060914, 0.011);
+    this.scene.fog = new THREE.FogExp2(0x070b18, 0.018);
 
-    this.camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.5, 200);
-    this.camera.position.copy(CAM_OFFSET);
-    this.camera.lookAt(0, 0, 0);
+    this.camera = new THREE.PerspectiveCamera(CAM_FOV, window.innerWidth / window.innerHeight, 0.1, 260);
 
     // lighting: ambient + cyan hemisphere + soft key; player carries its own point light
-    this.scene.add(new THREE.AmbientLight(0x3a4670, 0.35));
-    this.scene.add(new THREE.HemisphereLight(0x5fe8ff, 0x22050f, 0.55));
-    const key = new THREE.DirectionalLight(0xbfd8ff, 0.6);
+    this.scene.add(new THREE.AmbientLight(0x3a4670, 0.45));
+    this.scene.add(new THREE.HemisphereLight(0x5fe8ff, 0x22050f, 0.7));
+    const key = new THREE.DirectionalLight(0xbfd8ff, 0.9);
     key.position.set(-10, 30, 12);
     this.scene.add(key);
+    const rimLight = new THREE.DirectionalLight(0xff3060, 0.5);
+    rimLight.position.set(12, 8, -20);
+    this.scene.add(rimLight);
 
-    // arena
+    // arena floor + boundary
     this.floorMat = this.makeFloorMaterial();
     const floor = new THREE.Mesh(new THREE.CircleGeometry(ARENA_RADIUS + 0.6, 128), this.floorMat);
     floor.rotation.x = -Math.PI / 2;
@@ -153,20 +185,21 @@ export class GameEngine implements CombatHost {
     rim.rotation.x = Math.PI / 2;
     rim.position.y = 0.15;
     this.scene.add(rim);
-    const rim2 = new THREE.Mesh(
-      new THREE.TorusGeometry(ARENA_RADIUS + 1.6, 0.06, 6, 180),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.05, 0.45, 0.6), toneMapped: false }),
+    this.buildEnvironment();
+    this.sporeMat = this.makeSporeMaterial();
+    this.scene.add(this.makeSpores());
+
+    this.lockMarker = new THREE.Mesh(
+      new THREE.RingGeometry(0.32, 0.42, 4, 1, Math.PI / 4),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 2.4, 2.4), transparent: true, depthTest: false, depthWrite: false, toneMapped: false, side: THREE.DoubleSide }),
     );
-    rim2.rotation.x = Math.PI / 2;
-    rim2.position.y = 0.6;
-    this.scene.add(rim2);
-    this.scene.add(this.makePylons());
-    this.motes = this.makeMotes();
-    this.scene.add(this.motes);
+    this.lockMarker.renderOrder = 20;
+    this.lockMarker.visible = false;
+    this.scene.add(this.lockMarker);
 
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    // half-resolution bloom so Iris Xe can run WebGL + OpenVINO side by side
+    // half-resolution bloom so the Intel iGPU can run WebGL + OpenVINO side by side
     this.bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth / 2, window.innerHeight / 2), 0.9, 0.4, 0.22);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
@@ -184,19 +217,38 @@ export class GameEngine implements CombatHost {
 
     this.player.onSlash = (e) => this.onSlash(e);
     this.player.onPlunge = (x, z) => this.onPlunge(x, z);
-    this.player.onDash = () => this.audio.dash();
+    this.player.onDash = () => {
+      this.audio.dash();
+      this.fovKick = Math.max(this.fovKick, 0.8);
+    };
     this.player.onJump = () => this.audio.jump();
     this.player.reset();
+    this.snapCamera();
 
     window.addEventListener('resize', () => this.resize());
     window.addEventListener('keydown', (e) => {
-      if (e.code === 'Escape') this.togglePause();
+      // Escape while pointer-locked only releases the cursor (handled by pointerlockchange)
+      if (e.code === 'Escape' && !this.input.locked) this.togglePause();
+    });
+    this.renderer.domElement.addEventListener('click', () => {
+      if (this.state === 'playing') this.input.requestLock();
+    });
+    document.addEventListener('pointerlockchange', () => {
+      if (this.input.locked) {
+        this.hadPointerLock = true;
+      } else if (this.state === 'playing' && this.hadPointerLock) {
+        // Escape released the cursor: pause so HUD/menus are clickable
+        this.togglePause();
+      }
     });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && this.state === 'playing') this.togglePause();
     });
 
-    this.hud.showStart(() => this.start());
+    this.hud.showStart(() => {
+      this.start();
+      this.input.requestLock();
+    });
     this.lastNow = performance.now();
     this.renderer.setAnimationLoop((now) => this.frame(now));
   }
@@ -221,43 +273,46 @@ export class GameEngine implements CombatHost {
     switch (o) {
       case 'deflect':
         this.audio.clang();
-        this.fx.spray(cx, 1.1, cz, -dz / dl, dx / dl, 14, 0xffd34d, 13);
-        this.fx.spray(cx, 1.1, cz, dz / dl, -dx / dl, 14, 0xffd34d, 13);
-        this.fx.burst(cx, 1.1, cz, 10, 0xfff2b0, 5, 0.25, 0.1, 0.5, 3);
+        this.fx.spray(cx, 1.4, cz, -dz / dl, dx / dl, 14, 0xffd34d, 13);
+        this.fx.spray(cx, 1.4, cz, dz / dl, -dx / dl, 14, 0xffd34d, 13);
+        this.fx.burst(cx, 1.4, cz, 10, 0xfff2b0, 5, 0.25, 0.1, 0.5, 3);
         this.hitStop(0.055);
-        this.shake(0.22, dx / dl, dz / dl);
+        this.shake(0.18, dx / dl, dz / dl);
+        this.recoil = 1;
         this.stats.deflects++;
         this.addScore(25);
         break;
       case 'guard':
         this.audio.guard();
-        this.fx.spray(cx, 1.1, cz, -dx / dl, -dz / dl, 6, 0xc8f6ff, 7);
+        this.fx.spray(cx, 1.4, cz, -dx / dl, -dz / dl, 6, 0xc8f6ff, 7);
         this.shake(0.1, dx / dl, dz / dl);
+        this.recoil = Math.max(this.recoil, 0.4);
         break;
       case 'guardbreak':
         this.audio.hurt();
         this.hud.hurt();
-        this.floatText(p.pos.x, 2.4, p.pos.z, 'GUARD BROKEN', '#ff9a3d', 18);
+        this.floatText(p.pos.x, 2.6, p.pos.z, 'GUARD BROKEN', '#ff9a3d', 18);
         this.shake(0.55, dx / dl, dz / dl);
         break;
       case 'hit':
         this.audio.hurt();
         this.hud.hurt();
-        this.fx.burst(p.pos.x, 1, p.pos.z, 16, 0xff3355, 7, 0.45, 0.13);
+        this.fx.burst(p.pos.x, 1.2, p.pos.z, 16, 0xff3355, 7, 0.45, 0.13);
         this.hitStop(0.04);
         this.shake(0.4, dx / dl, dz / dl);
         break;
       case 'evade':
-        if (kind === 'sweep' || kind === 'thrust') this.floatText(p.pos.x, 2.4, p.pos.z, 'EVADED', '#a8f0ff', 14);
+        if (kind === 'sweep' || kind === 'thrust') this.floatText(p.pos.x, 2.6, p.pos.z, 'EVADED', '#a8f0ff', 14);
         break;
       case 'mikiri':
         this.audio.mikiri();
-        this.fx.burst(cx, 1.2, cz, 50, 0x7ff8ff, 14, 0.7, 0.18);
-        this.fx.burst(cx, 1.2, cz, 30, 0xffd34d, 11, 0.6, 0.14);
+        this.fx.burst(cx, 1.4, cz, 50, 0x7ff8ff, 14, 0.7, 0.18);
+        this.fx.burst(cx, 1.4, cz, 30, 0xffd34d, 11, 0.6, 0.14);
         this.fx.ring(cx, cz, 0x7ff8ff, 6, 0.5);
         this.hitStop(0.09);
         this.slowMo(0.3);
         this.shake(0.7, dx / dl, dz / dl);
+        this.fovKick = 1;
         this.stats.mikiris++;
         this.addScore(300);
         break;
@@ -274,7 +329,7 @@ export class GameEngine implements CombatHost {
   }
 
   shake(amount: number, dirX = 0, dirZ = 0): void {
-    this.shakeAmt = Math.min(1.4, Math.max(this.shakeAmt, amount));
+    this.shakeAmt = Math.min(1.2, Math.max(this.shakeAmt, amount * 0.7));
     this.shakeDir.set(dirX, dirZ);
   }
 
@@ -302,7 +357,7 @@ export class GameEngine implements CombatHost {
     this.waveTime = 0;
     this.endT = -1;
     this.victory = false;
-    this.lockOn = false;
+    this.lock = null;
     this.stressMode = false;
     this.stats.deflects = this.stats.mikiris = this.stats.deathblows = 0;
     this.weapons.reset();
@@ -311,18 +366,20 @@ export class GameEngine implements CombatHost {
     this.boss.reset();
     this.fx.clear();
     this.input.clearBuffers();
-    this.camera.position.copy(this.player.pos).add(CAM_OFFSET);
-    this.camTarget.copy(this.player.pos);
+    this.camYaw = Math.PI;
+    this.camPitch = CAM_PITCH0;
+    this.snapCamera();
   }
 
   private togglePause(): void {
     if (this.state === 'playing') {
       this.state = 'paused';
-      this.hud.showPause(true);
+      this.hud.showPause(true, () => this.togglePause());
     } else if (this.state === 'paused') {
       this.state = 'playing';
-      this.hud.showPause(false);
+      this.hud.showPause(false, () => {});
       this.input.clearBuffers();
+      this.input.requestLock();
       this.lastNow = performance.now();
     }
   }
@@ -373,7 +430,9 @@ export class GameEngine implements CombatHost {
         alive: this.swarm.alive + (this.boss.active ? 1 : 0),
         fps: this.fps,
         deathblowReady: this.state === 'playing' && (this.swarm.deathblowCandidate >= 0 || this.boss.deathblowCandidate),
-        lockOn: this.lockOn,
+        lockOn: this.lock !== null,
+        pointerLocked: this.input.locked,
+        playing: this.state === 'playing',
         boss: {
           visible: this.boss.active && this.boss.state !== 'intro',
           hp: this.boss.hp,
@@ -404,19 +463,16 @@ export class GameEngine implements CombatHost {
     this.missionTime += dt;
 
     this.handleStanceInput();
-    if (this.input.consume('KeyF', 0.2) && this.boss.active) this.lockOn = !this.lockOn;
-
-    // aim: mouse ray onto y=0, or locked boss
-    this.raycaster.setFromCamera(this.input.ndc, this.camera);
-    if (!this.raycaster.ray.intersectPlane(this.ground, this.aim)) this.aim.copy(this.player.front(5));
-    if (this.lockOn && this.boss.targetable) this.aim.copy(this.boss.pos);
+    if (this.input.consume('KeyF', 0.2) || this.input.consume('Mouse1', 0.2)) this.toggleLock();
+    const hasLock = this.resolveLock();
 
     // deathblow candidates (crimson reticle highlight + prompt)
     const p = this.player;
     this.boss.deathblowCandidate = this.boss.canDeathblow(p.pos.x, p.pos.z, 4.5);
     this.swarm.deathblowCandidate = this.boss.deathblowCandidate ? -1 : this.swarm.findDeathblow(p.pos.x, p.pos.z, p.yaw, 3.6);
 
-    p.update(dt, this.input, this.aim.x, this.aim.z, this.weapons.stance, () => this.tryDeathblow());
+    const lockYaw = hasLock ? Math.atan2(this.lockPos.x - p.pos.x, this.lockPos.z - p.pos.z) : null;
+    p.update(dt, this.input, this.camYaw, lockYaw, this.weapons.stance, () => this.tryDeathblow());
     this.weapons.update(dt);
     this.swarm.update(dt, p, this.weapons, this, this.camera, realDt);
     this.boss.update(dt, p, this.weapons, this, this.swarm, this.camera);
@@ -443,7 +499,9 @@ export class GameEngine implements CombatHost {
 
   private finish(): void {
     this.state = 'ended';
+    this.lock = null;
     if (this.victory) this.audio.victory();
+    if (this.input.locked) document.exitPointerLock();
     const stats: RunStats = {
       victory: this.victory,
       score: this.score,
@@ -456,8 +514,57 @@ export class GameEngine implements CombatHost {
       deathblows: this.stats.deathblows,
       bossDefeated: this.boss.state === 'dead' || this.boss.state === 'dying',
     };
-    this.hud.showEnd(stats, () => this.start());
+    this.hud.showEnd(stats, () => {
+      this.start();
+      this.input.requestLock();
+    });
   }
+
+  // ------------------------------------------------------------------ lock-on
+
+  private toggleLock(): void {
+    if (this.lock) {
+      this.lock = null;
+      return;
+    }
+    const p = this.player.pos;
+    if (this.boss.targetable && Math.hypot(this.boss.pos.x - p.x, this.boss.pos.z - p.z) < LOCK_RANGE + 6) {
+      this.lock = { kind: 'boss' };
+      return;
+    }
+    const i = this.swarm.findLockTarget(p.x, p.z, this.camYaw, LOCK_RANGE);
+    if (i >= 0) this.lock = { kind: 'swarm', slot: i, id: this.swarm.idOf(i) };
+  }
+
+  /** Validates the lock target and writes its framing point into lockPos. */
+  private resolveLock(): boolean {
+    const l = this.lock;
+    if (!l) return false;
+    if (l.kind === 'boss') {
+      // keep framing through the intro rise and phase transitions; release once it's dying
+      if (!this.boss.active || this.boss.defeated) {
+        this.lock = null;
+        return false;
+      }
+      this.lockPos.set(this.boss.pos.x, this.boss.centerY, this.boss.pos.z);
+      return true;
+    }
+    if (!this.swarm.isAlive(l.slot, l.id)) {
+      // target died: hop to the next one in view (Sekiro-style), else release
+      const p = this.player.pos;
+      const i = this.swarm.findLockTarget(p.x, p.z, this.camYaw, LOCK_RANGE);
+      if (i < 0) {
+        this.lock = null;
+        return false;
+      }
+      l.slot = i;
+      l.id = this.swarm.idOf(i);
+    }
+    this.lockPos.set(this.swarm.x[l.slot], this.swarm.centerY(l.slot), this.swarm.z[l.slot]);
+    return true;
+  }
+
+  // ------------------------------------------------------------------ combat routing
 
   private handleStanceInput(): void {
     let target = -1;
@@ -474,7 +581,7 @@ export class GameEngine implements CombatHost {
     if (target >= 0 && this.weapons.setStance(target)) {
       const s = this.weapons.stance;
       this.fx.ring(this.player.pos.x, this.player.pos.z, STANCE_COLORS[s], 2.2, 0.3);
-      this.floatText(this.player.pos.x, 2.6, this.player.pos.z, `${STANCES[s].short} STANCE`, STANCE_CSS[s], 13);
+      this.floatText(this.player.pos.x, 2.8, this.player.pos.z, `${STANCES[s].short} STANCE`, STANCE_CSS[s], 13);
       this.audio.windup();
     }
   }
@@ -506,7 +613,7 @@ export class GameEngine implements CombatHost {
       this.deathblowFX(ex, ez, t === EnemyType.Elite);
       this.stats.deathblows++;
       p.heal(t === EnemyType.Elite ? 15 : 4);
-      this.floatText(ex, 2.6, ez, 'LYSIS', '#ff4060', t === EnemyType.Elite ? 24 : 16);
+      this.floatText(ex, 2.8, ez, 'LYSIS', '#ff4060', t === EnemyType.Elite ? 24 : 16);
       this.swarm.deathblowCandidate = -1;
       return true;
     }
@@ -516,7 +623,7 @@ export class GameEngine implements CombatHost {
   private deathblowFX(x: number, z: number, big: boolean): void {
     this.audio.deathblow();
     this.slowMo(big ? 0.35 : 0.2);
-    this.zoomT = big ? 0.6 : 0.3;
+    this.zoomT = big ? 0.9 : 0.45; // low-angle execution cam
     this.shake(big ? 0.9 : 0.45);
     this.fx.ring(x, z, 0xff3050, big ? 9 : 4, 0.6);
   }
@@ -583,31 +690,107 @@ export class GameEngine implements CombatHost {
     this.audio.banner();
     if (w.boss) {
       this.boss.spawn();
-      this.lockOn = true;
+      this.lock = { kind: 'boss' };
       this.shake(0.8);
     }
   }
 
-  // ------------------------------------------------------------------ camera & arena
+  // ------------------------------------------------------------------ third-person camera
+
+  private snapCamera(): void {
+    this.computeCameraGoal(0);
+    this.camera.position.copy(this.camDesired);
+    this.camLook.copy(this.lookDesired);
+    this.camera.lookAt(this.camLook);
+  }
+
+  /** Writes desired camera position + look point for the current rig state. */
+  private computeCameraGoal(zoomK: number): void {
+    const p = this.player.pos;
+    const fx = Math.sin(this.camYaw);
+    const fz = Math.cos(this.camYaw);
+    const rx = -fz; // right vector of (sin, cos)
+    const rz = fx;
+    // deathblow: drop to a low, close execution angle
+    const dist = CAM_DIST * (1 - 0.42 * zoomK) - this.recoil * 0.6;
+    const pitch = this.camPitch * (1 - 0.75 * zoomK) - 0.05 * zoomK;
+    const shoulder = CAM_SHOULDER * (1 + 0.6 * zoomK);
+    const pivotY = p.y * 0.5 + CAM_LOOK_Y - 0.5 * zoomK;
+    const px = p.x + rx * shoulder;
+    const pz = p.z + rz * shoulder;
+    const horiz = Math.cos(pitch) * dist;
+    this.camDesired.set(px - fx * horiz, Math.max(0.5, pivotY + Math.sin(pitch) * dist), pz - fz * horiz);
+
+    if (this.lock && this.lock.kind) {
+      // frame the player in the foreground and the target ahead of us
+      const tFrame = this.lock.kind === 'boss' ? 0.42 : 0.5;
+      this.lookDesired.set(
+        p.x + (this.lockPos.x - p.x) * tFrame + rx * shoulder * 0.4,
+        CAM_LOOK_Y + (this.lockPos.y - CAM_LOOK_Y) * 0.45,
+        p.z + (this.lockPos.z - p.z) * tFrame + rz * shoulder * 0.4,
+      );
+    } else {
+      this.lookDesired.set(px + fx * CAM_LOOK_AHEAD, pivotY, pz + fz * CAM_LOOK_AHEAD);
+    }
+  }
 
   private updateCamera(dt: number): void {
-    const p = this.player.pos;
-    this.tmpV.copy(p);
-    if (this.lockOn && this.boss.targetable) this.tmpV.lerp(this.boss.pos, 0.22);
-    this.camTarget.lerp(this.tmpV, 1 - Math.exp(-dt * 7));
-    const zoom = 1 - 0.2 * Math.min(1, this.zoomT / 0.3);
-    this.camDesired.copy(CAM_OFFSET).multiplyScalar(zoom).add(this.camTarget);
-    if (this.lockOn && this.boss.targetable) this.camDesired.y += 2.5; // lock-on tilt
-    this.camera.position.lerp(this.camDesired, 1 - Math.exp(-dt * 6));
-    if (this.shakeAmt > 0.001) {
-      const s = this.shakeAmt;
-      this.camera.position.x += (Math.random() - 0.5) * s + this.shakeDir.x * s * 0.6;
-      this.camera.position.y += (Math.random() - 0.5) * s * 0.6;
-      this.camera.position.z += (Math.random() - 0.5) * s + this.shakeDir.y * s * 0.6;
-      this.shakeAmt *= Math.exp(-dt * 9);
+    const playing = this.state === 'playing';
+    this.input.takeLook(this.look2);
+    const hasLock = playing && this.lock !== null && this.resolveLockSafe();
+
+    if (playing && !hasLock) {
+      this.camYaw -= this.look2.x * MOUSE_SENS;
+      this.camPitch = clamp(this.camPitch + this.look2.y * MOUSE_SENS * 0.8, -0.12, 0.95);
+    } else if (hasLock) {
+      // Sekiro lock-on: camera swings behind the player, facing the target
+      const p = this.player.pos;
+      const want = Math.atan2(this.lockPos.x - p.x, this.lockPos.z - p.z);
+      this.camYaw += angleDiff(this.camYaw, want) * (1 - Math.exp(-dt * 7));
+      const wantPitch = this.lock?.kind === 'boss' ? 0.16 : CAM_PITCH0 * 0.9;
+      this.camPitch += (wantPitch - this.camPitch) * (1 - Math.exp(-dt * 4));
+    } else if (this.state === 'menu') {
+      this.camYaw += dt * 0.08; // slow attract-mode orbit
     }
-    this.camera.lookAt(this.camTarget.x, 0.8, this.camTarget.z);
+
+    const zoomK = Math.min(1, this.zoomT / 0.3);
+    this.computeCameraGoal(zoomK);
+    const k = 1 - Math.exp(-dt * 12);
+    this.camera.position.lerp(this.camDesired, k);
+    this.camLook.lerp(this.lookDesired, 1 - Math.exp(-dt * 14));
+
+    if (this.shakeAmt > 0.001) {
+      const s = this.shakeAmt * 0.5;
+      this.camera.position.x += (Math.random() - 0.5) * s + this.shakeDir.x * s * 0.5;
+      this.camera.position.y += (Math.random() - 0.5) * s * 0.7;
+      this.camera.position.z += (Math.random() - 0.5) * s + this.shakeDir.y * s * 0.5;
+      this.shakeAmt *= Math.exp(-dt * 10);
+    }
+    this.camera.lookAt(this.camLook);
+
+    // FOV punch (dash / Mikiri) + deflect recoil decay
+    this.fovKick *= Math.exp(-dt * 4.5);
+    this.recoil *= Math.exp(-dt * 9);
+    const fov = CAM_FOV + (CAM_FOV_PUNCH - CAM_FOV) * this.fovKick + zoomK * 4;
+    if (Math.abs(fov - this.camera.fov) > 0.01) {
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    // lock-on marker on the target's chest
+    this.lockMarker.visible = hasLock;
+    if (hasLock) {
+      this.lockMarker.position.copy(this.lockPos);
+      this.lockMarker.quaternion.copy(this.camera.quaternion);
+      this.lockMarker.scale.setScalar(this.lock?.kind === 'boss' ? 1.6 : 1);
+    }
   }
+
+  private resolveLockSafe(): boolean {
+    return this.resolveLock();
+  }
+
+  // ------------------------------------------------------------------ arena & environment
 
   private updateArena(t: number): void {
     this.floorMat.uniforms.uTime.value = t;
@@ -616,7 +799,94 @@ export class GameEngine implements CombatHost {
     this.floorMat.uniforms.uDanger.value += (danger - (this.floorMat.uniforms.uDanger.value as number)) * 0.02;
     const pulse = 0.6 + 0.4 * Math.sin(t * (2 + danger * 2));
     this.rimMat.color.setRGB(1.1 * pulse + 0.2, 0.06 * pulse, 0.16 * pulse);
-    this.motes.rotation.y = t * 0.015;
+    this.sporeMat.uniforms.uTime.value = t;
+    for (let i = 0; i < this.pillarMats.length; i++) {
+      const v = 0.5 + 0.5 * Math.sin(t * 1.3 + i * 0.9);
+      this.pillarMats[i].color.setRGB(0.02 + 0.12 * v * danger, 0.1 + 0.1 * v * (1 - danger * 0.6), 0.16 + 0.08 * v);
+    }
+  }
+
+  /** Bio-vascular pillars, membrane arches, outer ground and distant cells for horizon depth. */
+  private buildEnvironment(): void {
+    // outer dark tissue ground so the arena isn't a floating disc
+    const outer = new THREE.Mesh(
+      new THREE.RingGeometry(ARENA_RADIUS + 0.5, 160, 96, 1),
+      new THREE.MeshStandardMaterial({ color: 0x0a0f1e, roughness: 0.95, metalness: 0 }),
+    );
+    outer.rotation.x = -Math.PI / 2;
+    outer.position.y = -0.02;
+    this.scene.add(outer);
+
+    const n = 12;
+    const ringR = ARENA_RADIUS + 5;
+    const shellGeo = new THREE.CylinderGeometry(1.0, 1.5, 20, 12, 1, true);
+    shellGeo.translate(0, 10, 0);
+    const veinGeo = new THREE.CylinderGeometry(0.16, 0.24, 20, 6, 1, true);
+    veinGeo.translate(0, 10, 0);
+    const bulbGeo = new THREE.IcosahedronGeometry(1.6, 1);
+    const shellMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0.03, 0.1, 0.16),
+      transparent: true,
+      opacity: 0.3,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    const archGeo = new THREE.TorusGeometry(1, 0.28, 8, 40, Math.PI);
+    const archMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0.16, 0.025, 0.07),
+      transparent: true,
+      opacity: 0.45,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      const x = Math.cos(a) * ringR;
+      const z = Math.sin(a) * ringR;
+      const h = 0.75 + ((i * 7) % 5) * 0.12;
+      const shell = new THREE.Mesh(shellGeo, shellMat);
+      shell.position.set(x, 0, z);
+      shell.scale.set(1, h, 1);
+      shell.rotation.z = Math.sin(i * 1.7) * 0.06;
+      this.scene.add(shell);
+      const vm = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.1, 0.6, 0.8), toneMapped: false });
+      this.pillarMats.push(vm);
+      const vein = new THREE.Mesh(veinGeo, vm);
+      vein.position.copy(shell.position);
+      vein.scale.y = h;
+      vein.rotation.z = shell.rotation.z;
+      this.scene.add(vein);
+      const bulb = new THREE.Mesh(bulbGeo, shellMat);
+      bulb.position.set(x, 20 * h + 0.6, z);
+      this.scene.add(bulb);
+
+      // curved membrane arch to the next pillar (every other gap)
+      if (i % 2 === 0) {
+        const b = ((i + 1) / n) * Math.PI * 2;
+        const mx = (x + Math.cos(b) * ringR) / 2;
+        const mz = (z + Math.sin(b) * ringR) / 2;
+        const half = Math.hypot(Math.cos(b) * ringR - x, Math.sin(b) * ringR - z) / 2;
+        const arch = new THREE.Mesh(archGeo, archMat);
+        arch.position.set(mx, 11 * h, mz);
+        arch.scale.set(half, half * 0.9, 1);
+        arch.rotation.y = -((a + b) / 2) + Math.PI / 2;
+        this.scene.add(arch);
+      }
+    }
+
+    // distant giant cells looming in the fog
+    const cellMat = new THREE.MeshStandardMaterial({ color: 0x1a0c22, emissive: 0x2a0a18, emissiveIntensity: 0.6, roughness: 0.8, flatShading: true });
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + 0.3;
+      const d = 75 + (i % 3) * 22;
+      const r = 8 + (i % 4) * 4;
+      const cell = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 2), cellMat);
+      cell.position.set(Math.cos(a) * d, r * 0.4 + (i % 2) * 6, Math.sin(a) * d);
+      this.scene.add(cell);
+    }
   }
 
   private makeFloorMaterial(): THREE.ShaderMaterial {
@@ -629,9 +899,12 @@ export class GameEngine implements CombatHost {
       },
       vertexShader: /* glsl */ `
         varying vec2 vP;
+        varying float vFogDepth;
         void main() {
           vP = position.xy;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vFogDepth = -mv.z;
+          gl_Position = projectionMatrix * mv;
         }`,
       fragmentShader: /* glsl */ `
         uniform float uTime;
@@ -639,6 +912,7 @@ export class GameEngine implements CombatHost {
         uniform float uDanger;
         uniform float uR;
         varying vec2 vP;
+        varying float vFogDepth;
         float line(float coord, float width) {
           float w = fwidth(coord) * width;
           float f = abs(fract(coord - 0.5) - 0.5);
@@ -647,25 +921,23 @@ export class GameEngine implements CombatHost {
         void main() {
           float r = length(vP);
           float a = atan(vP.y, vP.x);
-          float ringC = r / 2.0;
-          float rings = line(ringC, 1.2);
-          float spokeC = a / 6.2831853 * 32.0;
-          float spokes = line(spokeC, 1.2) * smoothstep(4.0, 8.0, r);
+          float rings = line(r / 2.0, 1.2);
+          float spokes = line(a / 6.2831853 * 32.0, 1.2) * smoothstep(4.0, 8.0, r);
           float pulse = 0.5 + 0.5 * sin(r * 0.55 - uTime * 2.2);
-          vec3 base = mix(vec3(0.012, 0.022, 0.05), vec3(0.07, 0.012, 0.03), smoothstep(8.0, uR, r));
+          vec3 base = mix(vec3(0.014, 0.026, 0.055), vec3(0.07, 0.012, 0.03), smoothstep(8.0, uR, r));
           vec3 cyan = vec3(0.1, 0.75, 1.0);
           vec3 crimson = vec3(1.0, 0.1, 0.22);
           vec3 gridCol = mix(cyan, crimson, clamp(uDanger * smoothstep(6.0, uR, r), 0.0, 1.0));
           // keep the grid under the bloom threshold so only gameplay objects glow
-          float grid = max(rings, spokes * 0.5) * (0.035 + 0.06 * pulse);
-          // cellular membrane noise
+          float grid = max(rings, spokes * 0.5) * (0.04 + 0.07 * pulse);
           float cells = 0.5 + 0.5 * sin(vP.x * 1.3 + sin(vP.y * 0.9 + uTime * 0.3) * 2.0) * sin(vP.y * 1.1 + sin(vP.x * 0.7) * 2.0);
           vec3 col = base + gridCol * grid + vec3(0.006, 0.014, 0.026) * cells;
-          // player halo
           float pd = length(vP - uPlayer);
-          col += cyan * 0.06 * exp(-pd * pd / 5.0);
-          // glowing boundary
+          col += cyan * 0.07 * exp(-pd * pd / 5.0);
           col += crimson * (0.35 + 0.25 * pulse) * smoothstep(uR - 1.2, uR, r) * (1.0 - smoothstep(uR, uR + 0.6, r));
+          // match scene FogExp2 so the floor melts into the horizon
+          float fog = 1.0 - exp(-0.018 * 0.018 * vFogDepth * vFogDepth);
+          col = mix(col, vec3(0.027, 0.043, 0.094), clamp(fog, 0.0, 1.0));
           gl_FragColor = vec4(col, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -673,45 +945,54 @@ export class GameEngine implements CombatHost {
     });
   }
 
-  private makePylons(): THREE.InstancedMesh {
-    const n = 24;
-    const mesh = new THREE.InstancedMesh(
-      new THREE.CapsuleGeometry(0.22, 1.6, 4, 8),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.1, 0.6, 0.85), toneMapped: false }),
-      n,
-    );
-    const m = new THREE.Matrix4();
-    for (let i = 0; i < n; i++) {
-      const a = (i / n) * Math.PI * 2;
-      m.makeTranslation(Math.cos(a) * (ARENA_RADIUS + 1.6), 1.0, Math.sin(a) * (ARENA_RADIUS + 1.6));
-      mesh.setMatrixAt(i, m);
-    }
-    return mesh;
+  private makeSporeMaterial(): THREE.ShaderMaterial {
+    return new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 } },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexShader: /* glsl */ `
+        uniform float uTime;
+        attribute float aSeed;
+        varying float vAlpha;
+        void main() {
+          vec3 p = position;
+          float t = uTime * (0.25 + fract(aSeed * 7.3) * 0.35);
+          p.y = mod(p.y + t * 1.6, 16.0);
+          p.x += sin(t + aSeed * 6.28) * 1.2;
+          p.z += cos(t * 0.8 + aSeed * 4.0) * 1.2;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = (1.0 + fract(aSeed * 13.1) * 1.6) * (40.0 / max(1.0, -mv.z));
+          vAlpha = smoothstep(0.0, 2.0, p.y) * (1.0 - smoothstep(12.0, 16.0, p.y)) * exp(-0.0004 * mv.z * mv.z);
+        }`,
+      fragmentShader: /* glsl */ `
+        varying float vAlpha;
+        void main() {
+          float d = length(gl_PointCoord - 0.5);
+          float a = smoothstep(0.5, 0.0, d) * vAlpha;
+          gl_FragColor = vec4(vec3(0.3, 0.9, 0.8) * a * 0.45, a);
+        }`,
+    });
   }
 
-  private makeMotes(): THREE.Points {
-    const n = 600;
+  private makeSpores(): THREE.Points {
+    const n = 900;
     const pos = new Float32Array(n * 3);
+    const seed = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;
-      const r = 6 + Math.random() * 45;
+      const r = Math.sqrt(Math.random()) * 55;
       pos[i * 3] = Math.cos(a) * r;
-      pos[i * 3 + 1] = 0.5 + Math.random() * 14;
+      pos[i * 3 + 1] = Math.random() * 16;
       pos[i * 3 + 2] = Math.sin(a) * r;
+      seed[i] = Math.random();
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    return new THREE.Points(
-      geo,
-      new THREE.PointsMaterial({
-        color: new THREE.Color(0.4, 0.9, 1.4),
-        size: 0.12,
-        transparent: true,
-        opacity: 0.35,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-    );
+    geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
+    const pts = new THREE.Points(geo, this.sporeMat);
+    pts.frustumCulled = false;
+    return pts;
   }
 }

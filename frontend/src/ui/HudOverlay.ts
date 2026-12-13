@@ -18,6 +18,8 @@ export interface HudState {
   fps: number;
   deathblowReady: boolean;
   lockOn: boolean;
+  pointerLocked: boolean;
+  playing: boolean;
   boss: { visible: boolean; hp: number; maxHp: number; posture: number; maxPosture: number; phase: number; resist: number };
 }
 
@@ -84,6 +86,8 @@ export class HudOverlay {
   private readonly floats: { el: HTMLElement; x: number; y: number; z: number; t: number; dur: number }[] = [];
   private floatNext = 0;
   private readonly modal: HTMLElement;
+  private readonly crosshair: HTMLElement;
+  private readonly lockHint: HTMLElement;
   private readonly v = new THREE.Vector3();
   private readonly last = new Map<string, string>();
 
@@ -93,6 +97,17 @@ export class HudOverlay {
 
     this.vignette = el('div', 'absolute inset-0 vignette-hurt opacity-0 transition-opacity duration-150', root);
     this.floatLayer = el('div', 'absolute inset-0 overflow-hidden', root);
+    this.crosshair = el(
+      'div',
+      'absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-white/70 shadow-[0_0_6px_#22e6ff] hidden',
+      root,
+    );
+    this.lockHint = el(
+      'div',
+      'absolute left-1/2 top-[31%] -translate-x-1/2 text-xs tracking-[0.3em] text-cyan-200/80 hud-panel px-3 py-1.5 hidden',
+      root,
+      'CLICK TO CAPTURE MOUSE · ESC RELEASES',
+    );
 
     // --- top-left: vitals
     const vit = el('div', 'hud-panel absolute top-4 left-4 px-4 py-3 w-72', root);
@@ -165,11 +180,11 @@ export class HudOverlay {
     const ctl = el('div', 'hud-panel absolute bottom-4 right-4 px-3 py-2.5 text-[11px] leading-5 text-slate-300 w-[250px]', root);
     ctl.innerHTML = [
       '<div class="tracking-[0.25em] text-slate-400 font-semibold mb-1">CONTROLS</div>',
-      '<div><b class="text-white">WASD</b> move · <b class="text-white">LMB</b> slash combo</div>',
+      '<div><b class="text-white">Mouse</b> look · <b class="text-white">WASD</b> move · <b class="text-white">LMB</b> slash</div>',
       '<div><b class="text-white">RMB</b> guard — tap on impact to <span class="text-amber-300">DEFLECT</span></div>',
       '<div><b class="text-white">Shift</b> dash · into <span class="text-rose-400">☣ thrust</span> = Mikiri</div>',
       '<div><b class="text-white">Space</b> jump <span class="text-rose-400">☣ sweeps</span> · LMB in air = slam</div>',
-      '<div><b class="text-white">1/2/3 · Q/E · Wheel</b> stance · <b class="text-white">F</b> lock-on</div>',
+      '<div><b class="text-white">1/2/3 · Q/E · Wheel</b> stance · <b class="text-white">F / MMB</b> lock-on</div>',
     ].join('');
     this.statsText = el('div', 'mt-1.5 pt-1.5 border-t border-white/10 text-[10px] text-slate-400 tabular-nums', ctl);
 
@@ -242,6 +257,8 @@ export class HudOverlay {
     }
 
     this.dbPrompt.classList.toggle('hidden', !s.deathblowReady);
+    this.crosshair.classList.toggle('hidden', !s.playing || s.lockOn);
+    this.lockHint.classList.toggle('hidden', !s.playing || s.pointerLocked);
     this.set('stats', this.statsText, `${s.fps.toFixed(0)} FPS · ${s.alive} pathogens · AI: Local Heuristic${s.lockOn ? ' · LOCK-ON' : ''}`);
 
     // banner
@@ -330,10 +347,13 @@ export class HudOverlay {
     });
   }
 
-  showPause(paused: boolean): void {
+  showPause(paused: boolean, onResume: () => void): void {
     if (paused) {
       this.modal.classList.remove('hidden');
-      this.modal.innerHTML = `<div class="text-center"><div class="text-5xl font-black tracking-[0.3em] text-white">PAUSED</div><div class="mt-3 text-slate-400 text-sm tracking-widest">PRESS ESC TO RESUME</div></div>`;
+      this.modal.innerHTML = `<div class="text-center"><div class="text-5xl font-black tracking-[0.3em] text-white">PAUSED</div>
+        <button id="resumeBtn" class="mt-6 px-8 py-3 rounded-lg bg-cyan-400 text-slate-950 font-black tracking-[0.3em] hover:bg-cyan-300 transition cursor-pointer">RESUME</button>
+        <div class="mt-3 text-slate-400 text-xs tracking-widest">Resuming recaptures the mouse · Esc releases it</div></div>`;
+      this.modal.querySelector<HTMLButtonElement>('#resumeBtn')!.addEventListener('click', () => onResume());
     } else {
       this.modal.classList.add('hidden');
     }

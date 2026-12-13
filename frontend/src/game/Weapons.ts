@@ -194,7 +194,7 @@ export class Weapons {
         continue;
       }
       const mat = m.material as THREE.MeshBasicMaterial;
-      mat.opacity = k < 0.25 ? k / 0.25 : 1 - (k - 0.25) / 0.75;
+      mat.opacity = 0.6 * (k < 0.25 ? k / 0.25 : 1 - (k - 0.25) / 0.75);
       // the crescent "sweeps" by rotating through part of its arc
       m.rotation.y = (m.userData.baseYaw as number) + (m.userData.sweep as number) * (k - 0.5);
       const s = 0.85 + k * 0.25;
@@ -208,13 +208,14 @@ export class Weapons {
     this.slashNext = (this.slashNext + 1) % SLASH_POOL;
     m.geometry = this.geos[stance];
     m.visible = true;
-    m.position.set(x, y + 0.9 + (combo % 2) * 0.15, z);
+    m.position.set(x, y + 0.08, z);
     // RingGeometry's arc is centered on +X; facing yaw uses +Z forward -> rotate by yaw - PI/2
     const dir = combo % 2 === 0 ? 1 : -1;
     m.userData.baseYaw = yaw - Math.PI / 2;
     m.userData.sweep = dir * 0.9;
     m.rotation.set(combo % 2 === 0 ? 0.12 : -0.12, m.userData.baseYaw as number, 0);
-    (m.material as THREE.MeshBasicMaterial).color.setHex(STANCES[stance].color).multiplyScalar(2.4);
+    // third-person: the katana ribbon trail is the hero; the crescent is just a faint reach hint
+    (m.material as THREE.MeshBasicMaterial).color.setHex(STANCES[stance].color).multiplyScalar(0.35);
     this.slashT[this.slashNext === 0 ? SLASH_POOL - 1 : this.slashNext - 1] = 0;
     this.slashDur[this.slashNext === 0 ? SLASH_POOL - 1 : this.slashNext - 1] = Math.max(0.16, dur * 0.9);
   }

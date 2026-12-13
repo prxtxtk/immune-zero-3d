@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { AI_TICK_HZ, type SwarmObservation, type SwarmProvider } from '../ai/SwarmProvider';
 import type { AudioSynth } from './AudioSynth';
+import { EliteRig, RigPose, buildEliteGeometry, buildShooterGeometry, buildSwarmerGeometry, type RigPoseId } from './Models';
 import type { ParticleFX } from './ParticleFX';
 import type { Player, SlashEvent } from './Player';
 import { STANCES, type Weapons } from './Weapons';
@@ -20,6 +21,11 @@ export const SWARM_CAP = 192;
 const BOLT_CAP = 96;
 const GLYPH_POOL = 10;
 const MAX_THREATS = 32;
+const ELITE_RIGS = 4;
+/** Visual heights (world units) for HUD-ish overlays per type: [aura center, reticle/glyph anchor]. */
+const AURA_Y = [1.0, 1.45, 1.15];
+const AURA_S = [1.05, 1.45, 1.05];
+const TOP_Y = [2.0, 2.85, 2.1];
 
 // enemy states
 const S_SPAWN = 0;
@@ -155,6 +161,8 @@ export class SwarmManager {
   private readonly reticle: THREE.InstancedMesh;
   private readonly boltMesh: THREE.InstancedMesh;
   private readonly glyphs: THREE.Sprite[] = [];
+  private readonly rigs: EliteRig[] = [];
+  private readonly rigCol = new THREE.Color();
   private readonly lines: THREE.Mesh[] = [];
   private readonly m4 = new THREE.Matrix4();
   private readonly q = new THREE.Quaternion();
@@ -165,6 +173,7 @@ export class SwarmManager {
   private readonly baseCol = new THREE.Color();
   private readonly stanceCol = STANCE_COLORS.map((c) => new THREE.Color(c));
   private time = 0;
+  private lastDt = 0;
 
   constructor(
     scene: THREE.Scene,
@@ -173,13 +182,10 @@ export class SwarmManager {
     private readonly audio: AudioSynth,
   ) {
     this.provider = provider;
-    const geos = [
-      new THREE.IcosahedronGeometry(1, 0),
-      new THREE.DodecahedronGeometry(1, 0),
-      new THREE.IcosahedronGeometry(1, 1),
-    ];
+    // merged multi-part silhouettes; vertex colours split dark chitin from glowing parts
+    const geos = [buildSwarmerGeometry(), buildEliteGeometry(), buildShooterGeometry()];
     for (let t = 0; t < 3; t++) {
-      const m = new THREE.InstancedMesh(geos[t], glowMaterial(0.38), SWARM_CAP);
+      const m = new THREE.InstancedMesh(geos[t], glowMaterial(0.5, { vertexColors: true }), SWARM_CAP);
       m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       m.setColorAt(0, this.col.setRGB(1, 1, 1));
       m.instanceColor!.setUsage(THREE.DynamicDrawUsage);
@@ -227,6 +233,7 @@ export class SwarmManager {
       scene.add(l);
       this.lines.push(l);
     }
+    for (let i = 0; i < ELITE_RIGS; i++) this.rigs.push(new EliteRig(scene));
     for (let i = 0; i < SWARM_CAP; i++) this.agentPool.push([0, 0, 0, 0, 0, 0, -1]);
     for (let i = 0; i < MAX_THREATS; i++) this.threatPool.push([0, 0, 0, 0]);
   }
@@ -494,10 +501,48 @@ export class SwarmManager {
     return TYPES[this.type[i]].r;
   }
 
+  // ------------------------------------------------------------------ lock-on support
+
+  /** Best lock-on candidate: elites first, then whatever is nearest the camera's view line. */
+  findLockTarget(px: number, pz: number, viewYaw: number, range: number): number {
+    let best = -1;
+    let bestScore = Infinity;
+    for (let i = 0; i < SWARM_CAP; i++) {
+      if (!this.active[i]) continue;
+      const dx = this.x[i] - px;
+      const dz = this.z[i] - pz;
+      const dist = Math.hypot(dx, dz);
+      if (dist > range) continue;
+      const ang = Math.abs(angleDiff(viewYaw, Math.atan2(dx, dz)));
+      if (ang > 1.1) continue;
+      const score = dist * 0.15 + ang * 2 - (this.type[i] === EnemyType.Elite ? 2 : 0);
+      if (score < bestScore) {
+        bestScore = score;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  idOf(i: number): number {
+    return this.id[i];
+  }
+
+  /** True if slot i still holds the agent with this id. */
+  isAlive(i: number, id: number): boolean {
+    return i >= 0 && i < SWARM_CAP && this.active[i] === 1 && this.id[i] === id;
+  }
+
+  /** Chest height for camera framing / lock marker. */
+  centerY(i: number): number {
+    return AURA_Y[this.type[i]];
+  }
+
   // ------------------------------------------------------------------ simulation
 
   update(dt: number, player: Player, weapons: Weapons, host: CombatHost, camera: THREE.Camera, realDt: number): void {
     this.time += dt;
+    this.lastDt = dt;
     this.slashFrontT -= dt;
 
     // AI tick (20 Hz) — provider sees exactly the /ws/swarm contract
@@ -953,27 +998,30 @@ export class SwarmManager {
     let glyphN = 0;
     const t = this.time;
 
+    let rigN = 0;
     for (let i = 0; i < SWARM_CAP; i++) {
       if (!this.active[i]) continue;
       const ty = this.type[i];
       const d = TYPES[ty];
       const st = this.state[i];
-      let scale = d.r;
-      let y = d.r + 0.15 + Math.sin(t * 4 + this.phase[i]) * 0.08;
-      if (st === S_SPAWN) scale *= 1 - Math.max(0, this.timer[i]) / 0.55;
-      if (st === S_WINDUP) scale *= 1 + 0.12 * Math.sin(t * 40);
-      if (st === S_STAGGER) y = d.r * 0.8;
+      const grow = st === S_SPAWN ? 1 - Math.max(0, this.timer[i]) / 0.55 : 1;
+      let y = Math.abs(Math.sin(t * 5 + this.phase[i])) * (ty === EnemyType.Shooter ? 0.12 : 0.07);
+      if (st === S_STAGGER) y = -0.2;
 
-      const spin = ty === EnemyType.Swarmer ? t * 3 + this.phase[i] : t * 0.8;
-      const tilt = st === S_STAGGER ? 0.35 * Math.sin(t * 9 + this.phase[i]) : 0;
-      this.e.set(tilt, this.yaw[i] + spin * (ty === EnemyType.Elite ? 0 : 1), tilt * 0.5);
-      this.q.setFromEuler(this.e);
-      this.v3.set(this.x[i], y, this.z[i]);
-      this.s3.set(scale, scale * (st === S_WINDUP ? 0.9 : 1), scale);
-      this.m4.compose(this.v3, this.q, this.s3);
-      const mesh = this.meshes[ty];
-      const k = counts[ty]++;
-      mesh.setMatrixAt(k, this.m4);
+      // body language: rear back on wind-up, lunge tilt on strike, wobble when broken
+      let pitch = 0.08;
+      let roll = 0;
+      if (st === S_WINDUP) pitch = -0.4 + 0.05 * Math.sin(t * 40);
+      else if (st === S_STRIKE || st === S_THRUST) pitch = 0.55;
+      else if (st === S_PWINDUP) pitch = -0.25;
+      else if (st === S_STAGGER) {
+        pitch = 0.5;
+        roll = 0.3 * Math.sin(t * 9 + this.phase[i]);
+      } else {
+        const sp = Math.hypot(this.vx[i], this.vz[i]);
+        pitch = 0.08 + Math.min(0.25, sp * 0.03);
+        roll = Math.sin(t * 7 + this.phase[i]) * 0.06;
+      }
 
       // color: base -> posture heat -> telegraph -> hit flash
       this.baseCol.setHex(d.color);
@@ -989,14 +1037,45 @@ export class SwarmManager {
         this.col.multiplyScalar(0.35).add(this.v3c(0.4, 0.02, 0.05));
       }
       if (this.flash[i] > 0) this.col.lerp(this.v3c(3, 3, 3), this.flash[i] * 0.8);
-      mesh.setColorAt(k, this.col);
+
+      if (ty === EnemyType.Elite && rigN < ELITE_RIGS) {
+        // articulated rig: body tint follows flash/stagger, blade + core carry the telegraph colour
+        const rig = this.rigs[rigN++];
+        let pose: RigPoseId = RigPose.Walk;
+        let prog = 0;
+        if (st === S_WINDUP) {
+          pose = RigPose.Windup;
+          prog = 1 - this.timer[i] / d.windup;
+        } else if (st === S_STRIKE) pose = RigPose.Strike;
+        else if (st === S_PWINDUP) pose = RigPose.PerilWindup;
+        else if (st === S_THRUST) pose = RigPose.Thrust;
+        else if (st === S_STAGGER) pose = RigPose.Stagger;
+        else if (st === S_RECOVER) pose = RigPose.Recover;
+        else if (st === S_SPAWN) pose = RigPose.Spawn;
+        rig.update(this.x[i], 0, this.z[i], this.yaw[i], Math.hypot(this.vx[i], this.vz[i]), pose, prog, t, this.lastDt, Math.max(0.05, grow));
+        rig.glowMat.color.copy(this.col).multiplyScalar(st === S_WINDUP || st === S_PWINDUP ? 1.2 : 0.9);
+        this.rigCol.setHex(0x4a0d16);
+        if (st === S_STAGGER) this.rigCol.multiplyScalar(0.5);
+        if (this.flash[i] > 0) this.rigCol.lerp(this.v3c(1.2, 1.2, 1.2), this.flash[i] * 0.7);
+        rig.bodyMat.color.copy(this.rigCol);
+      } else {
+        this.e.set(pitch, this.yaw[i], roll, 'YXZ');
+        this.q.setFromEuler(this.e);
+        this.v3.set(this.x[i], y, this.z[i]);
+        this.s3.set(grow, grow, grow);
+        this.m4.compose(this.v3, this.q, this.s3);
+        const mesh = this.meshes[ty];
+        const k = counts[ty]++;
+        mesh.setMatrixAt(k, this.m4);
+        mesh.setColorAt(k, this.col);
+      }
 
       if (this.resist[i] >= 0) {
         const pulse = 0.75 + 0.25 * Math.sin(t * 5 + this.phase[i]);
         this.q.setFromAxisAngle(this.v3.set(0, 1, 0), -t * 0.9 + this.phase[i]);
-        this.v3.set(this.x[i], y, this.z[i]);
-        const as = d.r * 1.6;
-        this.s3.set(as, as, as);
+        this.v3.set(this.x[i], AURA_Y[ty] + y, this.z[i]);
+        const as = AURA_S[ty];
+        this.s3.set(as, as * 1.15, as);
         this.m4.compose(this.v3, this.q, this.s3);
         this.aura.setMatrixAt(auraN, this.m4);
         this.col.copy(this.stanceCol[this.resist[i]]).multiplyScalar(0.7 * pulse);
@@ -1007,7 +1086,7 @@ export class SwarmManager {
       if (st === S_STAGGER) {
         const cand = i === this.deathblowCandidate;
         const rs = (cand ? 1.3 : 0.95) * (1 + 0.12 * Math.sin(t * 10)) * Math.max(1, d.r * 1.4);
-        this.v3.set(this.x[i], y + d.r + 0.9, this.z[i]);
+        this.v3.set(this.x[i], TOP_Y[ty] + 0.4, this.z[i]);
         this.s3.set(rs, rs, rs);
         this.m4.compose(this.v3, camera.quaternion, this.s3);
         this.reticle.setMatrixAt(retN, this.m4);
@@ -1019,7 +1098,7 @@ export class SwarmManager {
       if ((st === S_PWINDUP || st === S_THRUST) && glyphN < GLYPH_POOL) {
         const g = this.glyphs[glyphN];
         g.visible = true;
-        g.position.set(this.x[i], y + d.r + 1.6, this.z[i]);
+        g.position.set(this.x[i], TOP_Y[ty] + 1.0, this.z[i]);
         g.scale.setScalar(1.5 + 0.2 * Math.sin(t * 20));
         const l = this.lines[glyphN];
         l.visible = st === S_PWINDUP;
@@ -1037,6 +1116,7 @@ export class SwarmManager {
       m.instanceMatrix.needsUpdate = true;
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
     }
+    for (let r = rigN; r < ELITE_RIGS; r++) this.rigs[r].hide();
     this.finishMesh(this.aura, auraN);
     this.finishMesh(this.reticle, retN);
     for (let g = glyphN; g < GLYPH_POOL; g++) {
@@ -1048,7 +1128,7 @@ export class SwarmManager {
     for (let b = 0; b < this.boltCount; b++) {
       const s = 1 + 0.15 * Math.sin(t * 30 + b);
       this.m4.makeScale(s, s, s);
-      this.m4.setPosition(this.bx[b], 1.0, this.bz[b]);
+      this.m4.setPosition(this.bx[b], 1.15, this.bz[b]);
       this.boltMesh.setMatrixAt(b, this.m4);
       if (this.bowner[b]) this.col.setRGB(3, 2.2, 0.6);
       else this.col.setRGB(2.6, 0.4, 2.6);

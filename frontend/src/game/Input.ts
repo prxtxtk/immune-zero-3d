@@ -7,6 +7,9 @@ import * as THREE from 'three';
 export class Input {
   readonly ndc = new THREE.Vector2();
   wheel = 0;
+  private lookDX = 0;
+  private lookDY = 0;
+  private readonly target: HTMLElement;
   private readonly down = new Set<string>();
   private readonly pressAt = new Map<string, number>();
   private readonly releaseAt = new Map<string, number>();
@@ -22,18 +25,31 @@ export class Input {
     window.addEventListener('blur', () => {
       for (const c of this.down) this.release(c);
     });
+    this.target = target;
+    // mouse-look: relative motion while pointer-locked
+    document.addEventListener('mousemove', (e) => {
+      if (document.pointerLockElement === target) {
+        this.lookDX += e.movementX;
+        this.lookDY += e.movementY;
+      }
+    });
     target.addEventListener('pointermove', (e) => {
       const r = target.getBoundingClientRect();
       this.ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     });
     target.addEventListener('pointerdown', (e) => {
-      if (e.button === 0 || e.button === 2) {
-        target.setPointerCapture(e.pointerId);
+      if (e.button <= 2) {
+        if (e.button === 1) e.preventDefault(); // no autoscroll on middle-click
+        if (!this.locked) target.setPointerCapture(e.pointerId);
         this.press(`Mouse${e.button}`);
       }
     });
     target.addEventListener('pointerup', (e) => {
-      if (e.button === 0 || e.button === 2) this.release(`Mouse${e.button}`);
+      if (e.button <= 2) this.release(`Mouse${e.button}`);
+    });
+    // while pointer-locked, pointerup can be delivered to the document instead
+    document.addEventListener('mouseup', (e) => {
+      if (e.button <= 2) this.release(`Mouse${e.button}`);
     });
     target.addEventListener('contextmenu', (e) => e.preventDefault());
     target.addEventListener(
@@ -90,6 +106,28 @@ export class Input {
     return hit;
   }
 
+  get locked(): boolean {
+    return document.pointerLockElement === this.target;
+  }
+
+  /** Capture the cursor for mouse-look (must run inside a user gesture). */
+  requestLock(): void {
+    if (this.locked) return;
+    try {
+      const p = this.target.requestPointerLock() as unknown as Promise<void> | undefined;
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch {
+      /* pointer lock unavailable (embedded frame etc.) */
+    }
+  }
+
+  /** Accumulated mouse-look delta in pixels since the last call. */
+  takeLook(out: THREE.Vector2): THREE.Vector2 {
+    out.set(this.lookDX, this.lookDY);
+    this.lookDX = this.lookDY = 0;
+    return out;
+  }
+
   takeWheel(): number {
     const w = this.wheel;
     this.wheel = 0;
@@ -105,5 +143,6 @@ export class Input {
     this.pressAt.clear();
     this.releaseAt.clear();
     this.wheel = 0;
+    this.lookDX = this.lookDY = 0;
   }
 }
