@@ -143,7 +143,9 @@ export class IntelDashboard {
     }`;
     for (const [e, b] of this.pills) b.disabled = !(local && engines.includes(e));
     this.offlinePill.classList.toggle('hidden', !local);
-    if (!local) {
+    if (local) {
+      this.detail.textContent = 'start a mission or stress test to stream the swarm';
+    } else {
       this.hero.textContent = '—';
       this.heroSub.textContent = 'browser heuristic swarm (no ML)';
       this.speedup.textContent = '—';
