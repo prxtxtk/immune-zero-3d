@@ -111,6 +111,9 @@ export class Weapons {
   stance = 0;
   readonly resist = [0, 0, 0];
   peakResist = 0;
+  /** per-stance peak resistance and landed hits (clinical breakdown) */
+  readonly peakPer = [0, 0, 0];
+  readonly hitsPer = [0, 0, 0];
   switches = 0;
   /** Mutations only kick in from Wave 2 onward. */
   mutationsEnabled = false;
@@ -209,6 +212,8 @@ export class Weapons {
     if (hits <= 0) return;
     this.resist[k] = clamp(this.resist[k] + RESIST_GAIN_PER_HIT * Math.min(hits, 4), 0, 100);
     if (this.resist[k] > this.peakResist) this.peakResist = this.resist[k];
+    if (this.resist[k] > this.peakPer[k]) this.peakPer[k] = this.resist[k];
+    this.hitsPer[k] += hits;
   }
 
   /** Damage of the active stance against a target with `targetResist` (-1 none). */
@@ -267,6 +272,8 @@ export class Weapons {
     this.stance = 0;
     this.resist[0] = this.resist[1] = this.resist[2] = 0;
     this.peakResist = 0;
+    this.peakPer[0] = this.peakPer[1] = this.peakPer[2] = 0;
+    this.hitsPer[0] = this.hitsPer[1] = this.hitsPer[2] = 0;
     this.switches = 0;
     this.mutationsEnabled = false;
     this.resolve = 0;

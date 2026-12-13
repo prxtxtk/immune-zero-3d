@@ -18,6 +18,7 @@ export interface HudState {
   fps: number;
   deathblowReady: boolean;
   lockOn: boolean;
+  aiLabel: string;
   pointerLocked: boolean;
   playing: boolean;
   shockCd: number;
@@ -30,19 +31,6 @@ export interface HudState {
   muted: boolean;
   volume: number;
   boss: { visible: boolean; hp: number; maxHp: number; posture: number; maxPosture: number; phase: number; resist: number };
-}
-
-export interface RunStats {
-  victory: boolean;
-  score: number;
-  durationS: number;
-  peakResistPct: number;
-  stanceSwitches: number;
-  kills: number;
-  deflects: number;
-  mikiris: number;
-  deathblows: number;
-  bossDefeated: boolean;
 }
 
 const FLOAT_POOL = 36;
@@ -356,7 +344,7 @@ export class HudOverlay {
     // audio toggle
     this.set('mute', this.muteBtn, s.muted || s.volume === 0 ? '🔇' : s.volume < 0.4 ? '🔉' : '🔊');
     this.lockHint.classList.toggle('hidden', !s.playing || s.pointerLocked);
-    this.set('stats', this.statsText, `${s.fps.toFixed(0)} FPS · ${s.alive} pathogens · AI: Local Heuristic${s.lockOn ? ' · LOCK-ON' : ''}`);
+    this.set('stats', this.statsText, `${s.fps.toFixed(0)} FPS · ${s.alive} pathogens · AI: ${s.aiLabel}${s.lockOn ? ' · LOCK-ON' : ''}`);
 
     // banner
     if (this.bannerT > 0) {
@@ -456,33 +444,8 @@ export class HudOverlay {
     }
   }
 
-  /** Minimal end screen. Slice 3 replaces this with EndModal (clinical breakdown + leaderboard). */
-  showEnd(r: RunStats, onRetry: () => void): void {
-    this.modal.classList.remove('hidden');
-    const title = r.victory ? 'INFECTION CLEARED' : 'HOST OVERWHELMED';
-    const color = r.victory ? '#2bff88' : '#ff2a4a';
-    const row = (k: string, v: string) => `<div class="flex justify-between py-1 border-b border-white/5"><span class="text-slate-400">${k}</span><span class="text-white font-semibold tabular-nums">${v}</span></div>`;
-    this.modal.innerHTML = `
-      <div class="hud-panel w-[440px] p-7 text-center">
-        <div class="text-4xl font-black tracking-[0.15em]" style="color:${color};text-shadow:0 0 18px ${color}">${title}</div>
-        <div class="mt-5 text-left text-sm">
-          ${row('Score', r.score.toLocaleString())}
-          ${row('Duration', fmtTime(r.durationS))}
-          ${row('Pathogens lysed', String(r.kills))}
-          ${row('Perfect deflects', String(r.deflects))}
-          ${row('Mikiri counters', String(r.mikiris))}
-          ${row('Lysis deathblows', String(r.deathblows))}
-          ${row('Stance switches', String(r.stanceSwitches))}
-          ${row('Peak resistance', `${r.peakResistPct.toFixed(0)}%`)}
-          ${row('MRSA-Ω defeated', r.bossDefeated ? 'YES' : 'NO')}
-        </div>
-        <p class="mt-4 text-xs text-slate-400 leading-relaxed">Every time one stance hit ${RESIST_THRESHOLD}%, the swarm evolved a shield against it —
-        the same selection pressure that makes over-used antibiotics fail.</p>
-        <button id="retryBtn" class="mt-6 px-8 py-3 rounded-lg bg-cyan-400 text-slate-950 font-black tracking-[0.3em] hover:bg-cyan-300 transition cursor-pointer">RETRY</button>
-      </div>`;
-    this.modal.querySelector<HTMLButtonElement>('#retryBtn')!.addEventListener('click', () => {
-      this.modal.classList.add('hidden');
-      onRetry();
-    });
+  /** Close whatever modal (start / pause) is showing. End screen lives in EndModal. */
+  hideModal(): void {
+    this.modal.classList.add('hidden');
   }
 }

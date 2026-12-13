@@ -4,6 +4,36 @@ Updated after every slice. Newest entry on top.
 
 ---
 
+## Slice 3 — Frontend WS Integration + Intel Dashboard + End Modal  ✅ (2026-12-13)
+
+**Verify:** `cd frontend; npm run build` → exit 0. Hosted tests still 24 passed.
+**Run the full local demo:**
+```
+$env:LOCAL_INTEL_MODE='true'; .venv\Scripts\python.exe -m uvicorn backend.main:app --port 8000
+npm --prefix frontend run dev      # http://localhost:5173
+```
+
+### What exists
+- `frontend/src/api/client.ts` — `getHealth / getLeaderboard / getBenchmarks / postRun` with timeouts; `API_BASE` = `VITE_API_BASE` or `http://localhost:8000`; `WS_URL` = `VITE_WS_URL` or derived `ws://…/ws/swarm`.
+- `ai/IntelWebSocketSwarmProvider.ts` — sends the exact contract at the 20 Hz AI tick (one request in flight, 300 ms resend timeout), linearly interpolates each agent's action over one 50 ms tick so motion stays smooth at 60 FPS, reconnects with backoff (1→5 s). **Auto-fallback:** a `LocalHeuristicSwarmProvider` is ticked every time; if the socket is down or replies are > 500 ms old, `getAction` serves the heuristic.
+- `GameEngine` probes `/api/health` on load: `local_intel` → swaps the swarm onto the Intel provider (default `openvino_cpu_int8`) and loads `/api/benchmarks`; unreachable → stays on the heuristic and re-probes every 4 s (start the backend after the page and it upgrades live); `hosted` → heuristic.
+- `ui/IntelDashboard.ts` (right dock, **Tab** toggles): 4 engine pills (disabled + "Hosted Fallback Active" without local backend), 32/64/128 stress test + MISSION (resume waves), hero latency (colour Red > 40 / Amber 18–40 / Emerald < 18 ms), **speedup badge computed live** from this session's per-engine EMA at the same batch bucket once PyTorch has been sampled, otherwise from `docs/benchmarks.csv` labelled "offline bench"; 60-tick sparkline with threshold guides; Render FPS · AI Tick Hz · CPU % · device · "100% ON-DEVICE • OFFLINE READY". Hotkeys that work while the mouse is captured: **B** cycles engine, **N** cycles stress 32→64→128→mission.
+- `ui/EndModal.ts` — Victory/Defeat **AMR clinical breakdown**: per-stance share of hits + peak resistance vs the 60% line, a verdict naming the over-used stance (MRSA analogy) or praising stewardship, GRAM 2019 AMR burden note; name entry → `POST /api/runs` (mode `hosted`/`local_intel`), top-15 leaderboard with the new run highlighted; offline state if the backend is unreachable. Name remembered in localStorage; game hotkeys suppressed while typing.
+- `Weapons.peakPer / hitsPer` per-stance tracking; HUD AI label shows the live brain; old `HudOverlay.showEnd` removed.
+
+### Verified in the browser pane against the real local backend (scratch DB)
+- Health → `LOCAL INTEL MODE · LIVE`; 64-agent stress test driven by OpenVINO INT8 at a measured 20.1 Hz AI tick.
+- **Live mid-combat engine switching through all 4 engines** (pills): served engine + device follow on the next tick, tick ≈ 20 Hz. With WebGL running on the same laptop, B=64 avg infer: PyTorch 9.35 ms · OV FP32 6.45 ms (1.4×) · OV FP16 UHD iGPU 5.32 ms (1.9×) · OV INT8 4.18 ms (2.1×) — the badge switched from "offline bench" to live numbers after PyTorch was sampled. (Lower than the idle `benchmarks.csv` speedups because the game shares the CPU/iGPU.)
+- Killing the backend mid-game → badge "RECONNECTING · HEURISTIC FALLBACK", swarm keeps moving; restarting it → reconnects and goes live again by itself.
+- Defeat → clinical breakdown rendered; submitted run saved and highlighted on the leaderboard (INTEL tag).
+- Hosted fallback (no backend) shows disabled pills + "Hosted Fallback Active".
+
+### Not verified
+- A full human play-through of the mission against the RL swarm (balance/feel vs the heuristic).
+- Dashboard clicks while the mouse is captured need Esc first (by design); B/N hotkeys cover the demo.
+
+---
+
 ## Slice 2 — Local Intel WebSocket Server  ✅ (2026-12-13)
 
 **Verify:**

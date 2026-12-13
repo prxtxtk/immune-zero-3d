@@ -3,9 +3,13 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { getBenchmarks, getHealth, WS_URL, type ServerMode } from '../api/client';
+import { IntelWebSocketSwarmProvider } from '../ai/IntelWebSocketSwarmProvider';
 import { LocalHeuristicSwarmProvider } from '../ai/LocalHeuristicSwarmProvider';
 import type { SwarmProvider } from '../ai/SwarmProvider';
-import { HudOverlay, type RunStats } from '../ui/HudOverlay';
+import { EndModal, type EndStats } from '../ui/EndModal';
+import { HudOverlay } from '../ui/HudOverlay';
+import { ENGINE_LABELS, IntelDashboard } from '../ui/IntelDashboard';
 import { AudioSynth } from './AudioSynth';
 import { Boss } from './Boss';
 import { Input } from './Input';
@@ -114,7 +118,14 @@ export class GameEngine implements CombatHost {
   readonly swarm: SwarmManager;
   readonly boss: Boss;
   readonly hud: HudOverlay;
+  readonly dashboard: IntelDashboard;
+  private readonly endModal: EndModal;
   provider: SwarmProvider;
+  /** Set when the backend reports local_intel mode; null = hosted / browser heuristic. */
+  intel: IntelWebSocketSwarmProvider | null = null;
+  private intelEngines: string[] = [];
+  private serverMode: ServerMode = 'hosted';
+  private stressN = 0;
 
   private state: GameState = 'menu';
   private missionTime = 0;
@@ -223,6 +234,12 @@ export class GameEngine implements CombatHost {
     this.boss = new Boss(this.scene, this.fx, this.audio);
     this.swarm.bossBoltHook = (x, z) => this.boss.boltHit(x, z, this);
     this.hud = new HudOverlay(hudRoot);
+    this.dashboard = new IntelDashboard(document.body, {
+      onEngine: (e) => this.setEngine(e),
+      onStress: (n) => (n > 0 ? this.stressTest(n) : this.exitStress()),
+    });
+    this.endModal = new EndModal(document.body);
+    void this.connectBackend();
 
     this.player.onSlash = (e) => this.onSlash(e);
     this.player.onPlunge = (x, z) => this.onPlunge(x, z);
@@ -251,7 +268,19 @@ export class GameEngine implements CombatHost {
       this.audio.setVolume(v);
     };
     window.addEventListener('keydown', (e) => {
-      if (e.code === 'KeyM' && !e.repeat) this.audio.toggleMute();
+      if (e.repeat) return;
+      if (e.code === 'KeyM') this.audio.toggleMute();
+      // demo hotkeys that work without freeing the mouse: B cycles engine, N cycles stress test
+      if (e.code === 'KeyB' && this.intel && this.intelEngines.length) {
+        const i = this.intelEngines.indexOf(this.intel.engine);
+        this.setEngine(this.intelEngines[(i + 1) % this.intelEngines.length]);
+      }
+      if (e.code === 'KeyN') {
+        const seq = [32, 64, 128, 0];
+        const next = seq[(seq.indexOf(this.stressN) + 1) % seq.length];
+        if (next > 0) this.stressTest(next);
+        else this.exitStress();
+      }
     });
 
     window.addEventListener('resize', () => this.resize());
@@ -393,6 +422,7 @@ export class GameEngine implements CombatHost {
     this.victory = false;
     this.lock = null;
     this.stressMode = false;
+    this.stressN = 0;
     this.sevChargeT = 0;
     this.wasSeveranceReady = false;
     this.stats.deflects = this.stats.mikiris = this.stats.deathblows = 0;
@@ -422,9 +452,52 @@ export class GameEngine implements CombatHost {
 
   /** Intel Dashboard demo hook (Slice 3): spawn n agents and freeze the mission spawner. */
   stressTest(n: number): void {
+    if (this.state === 'menu' || this.state === 'ended') {
+      this.hud.hideModal();
+      this.endModal.hide();
+      this.start();
+    }
     this.stressMode = true;
+    this.stressN = n;
     this.swarm.stressTest(n, this.weapons.mutationsEnabled ? this.weapons.dominantResist() : -1);
-    this.hud.banner(`STRESS TEST · ${n}`, 'RL swarm agents spawned', '#22e6ff', 1.6);
+    const brain = this.intel?.live ? ENGINE_LABELS[this.intel.engine] : 'browser heuristic';
+    this.hud.banner(`STRESS TEST · ${n}`, `RL swarm agents · ${brain}`, '#22e6ff', 1.6);
+  }
+
+  /** Leave the stress test: clear the arena and let the mission spawner resume. */
+  exitStress(): void {
+    if (!this.stressMode) return;
+    this.stressMode = false;
+    this.stressN = 0;
+    this.swarm.reset();
+    this.hud.banner('MISSION RESUMED', '', '#22e6ff', 1.2);
+  }
+
+  setEngine(engine: string): void {
+    if (!this.intel || !this.intelEngines.includes(engine)) return;
+    this.intel.setEngine(engine);
+    if (this.state === 'playing') this.floatText(this.player.pos.x, 3.2, this.player.pos.z, ENGINE_LABELS[engine] ?? engine, '#22e6ff', 14);
+  }
+
+  /** Probe the backend: local_intel -> OpenVINO WebSocket brain; otherwise stay on the browser heuristic. */
+  private async connectBackend(): Promise<void> {
+    const health = await getHealth();
+    if (health?.mode === 'local_intel' && health.engines.length > 0) {
+      this.serverMode = 'local_intel';
+      this.intelEngines = health.engines;
+      const def = health.engines.includes('openvino_cpu_int8') ? 'openvino_cpu_int8' : health.engines[0];
+      this.intel = new IntelWebSocketSwarmProvider(WS_URL, def);
+      this.provider = this.intel;
+      this.swarm.provider = this.intel;
+      this.dashboard.setMode('local', health.engines);
+      const bench = await getBenchmarks();
+      if (bench) this.dashboard.setBenchmarks(bench);
+    } else {
+      this.serverMode = 'hosted';
+      this.dashboard.setMode('hosted', []);
+      // backend unreachable (not merely hosted): keep probing so starting it later upgrades live
+      if (health === null) window.setTimeout(() => void this.connectBackend(), 4000);
+    }
   }
 
   private resize(): void {
@@ -467,6 +540,7 @@ export class GameEngine implements CombatHost {
         fps: this.fps,
         deathblowReady: this.state === 'playing' && (this.swarm.deathblowCandidate >= 0 || this.boss.deathblowCandidate),
         lockOn: this.lock !== null,
+        aiLabel: this.intel ? (this.intel.live ? `Intel ${ENGINE_LABELS[this.intel.engine] ?? this.intel.engine}` : 'Heuristic fallback') : 'Local Heuristic',
         pointerLocked: this.input.locked,
         playing: this.state === 'playing',
         shockCd: this.player.shockCd,
@@ -491,6 +565,7 @@ export class GameEngine implements CombatHost {
       this.camera,
       realDt,
     );
+    this.dashboard.update({ fps: this.fps, provider: this.intel, stressN: this.stressN, agents: this.swarm.alive }, realDt);
     this.composer.render(realDt);
   }
 
@@ -560,19 +635,22 @@ export class GameEngine implements CombatHost {
     this.lock = null;
     if (this.victory) this.audio.victory();
     if (this.input.locked) document.exitPointerLock();
-    const stats: RunStats = {
+    const stats: EndStats = {
       victory: this.victory,
       score: this.score,
       durationS: this.missionTime,
       peakResistPct: this.weapons.peakResist,
+      peakPerStance: [...this.weapons.peakPer],
+      hitsPerStance: [...this.weapons.hitsPer],
       stanceSwitches: this.weapons.switches,
       kills: this.swarm.kills + (this.boss.state === 'dead' ? 1 : 0),
       deflects: this.stats.deflects,
       mikiris: this.stats.mikiris,
       deathblows: this.stats.deathblows,
       bossDefeated: this.boss.state === 'dead' || this.boss.state === 'dying',
+      mode: this.serverMode,
     };
-    this.hud.showEnd(stats, () => {
+    this.endModal.show(stats, () => {
       this.start();
       this.input.requestLock();
     });
