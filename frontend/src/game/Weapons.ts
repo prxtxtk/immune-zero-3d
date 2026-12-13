@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+﻿import * as THREE from 'three';
 import { STANCE_COLORS, clamp, type DamageTag } from './types';
 
 /**
@@ -41,8 +41,8 @@ export const STANCES: readonly StanceDef[] = [
     arc: (125 * Math.PI) / 180,
     range: 3.7,
     comboLen: 3,
-    deflectWindow: 0.18,
-    lunge: 5,
+    deflectWindow: 0.24,
+    lunge: 6.5,
     breaksGuard: false,
   },
   {
@@ -56,8 +56,8 @@ export const STANCES: readonly StanceDef[] = [
     arc: (175 * Math.PI) / 180,
     range: 4.3,
     comboLen: 2,
-    deflectWindow: 0.18,
-    lunge: 7,
+    deflectWindow: 0.24,
+    lunge: 8.5,
     breaksGuard: true,
   },
   {
@@ -71,20 +71,33 @@ export const STANCES: readonly StanceDef[] = [
     arc: (95 * Math.PI) / 180,
     range: 3.3,
     comboLen: 4,
-    deflectWindow: 0.22,
-    lunge: 3.5,
+    deflectWindow: 0.28,
+    lunge: 4.5,
     breaksGuard: false,
   },
 ];
 
-/** AMR tuning (CLAUDE.md §5). */
+/** AMR tuning (CLAUDE.md Â§5). */
 export const RESIST_GAIN_PER_HIT = 2.2;
 export const RESIST_DECAY_PER_SEC = 3.5;
 export const RESIST_THRESHOLD = 60;
-/** Resisted stance posture damage multiplier (‑70%). */
+/** Resisted stance posture damage multiplier (â€‘70%). */
 export const RESISTED_POSTURE_MUL = 0.3;
 export const RESISTED_HP_MUL = 0.6;
 export const EFFECTIVE_POSTURE_MUL = 1.25;
+
+/** Bio-Resolve gains — earned only through skilled play (never passive time). */
+export const RESOLVE_GAIN = {
+  deflect: 18,
+  mikiri: 25,
+  airSlam: 25,
+  deathblow: 30,
+  unresistedHit: 5,
+} as const;
+/** Phage Severance: AMR purify drop on all three meters. */
+export const SEVERANCE_PURIFY = 35;
+/** Distinct stances needed in the current charge cycle (Tri-Stance Harmony). */
+export const HARMONY_NEEDED = 2;
 
 const SLASH_POOL = 4;
 
@@ -101,6 +114,10 @@ export class Weapons {
   switches = 0;
   /** Mutations only kick in from Wave 2 onward. */
   mutationsEnabled = false;
+  /** Bio-Resolve meter 0..100 (ultimate charge). */
+  resolve = 0;
+  /** Stances that landed hits during the current charge cycle. */
+  readonly harmony = [false, false, false];
 
   private readonly slashMeshes: THREE.Mesh[] = [];
   private readonly slashT = new Float32Array(SLASH_POOL);
@@ -142,6 +159,32 @@ export class Weapons {
     this.stance = n;
     this.switches++;
     return true;
+  }
+
+  // ------------------------------------------------------------------ Phage Severance (ultimate)
+
+  addResolve(amount: number): void {
+    this.resolve = Math.min(100, this.resolve + amount);
+  }
+
+  markHarmony(stance: number): void {
+    this.harmony[stance] = true;
+  }
+
+  get harmonyCount(): number {
+    return (this.harmony[0] ? 1 : 0) + (this.harmony[1] ? 1 : 0) + (this.harmony[2] ? 1 : 0);
+  }
+
+  /** Both gates: 100% Bio-Resolve AND Tri-Stance Harmony (2+ stances this cycle). */
+  get severanceReady(): boolean {
+    return this.resolve >= 100 && this.harmonyCount >= HARMONY_NEEDED;
+  }
+
+  /** Spend the charge: reset resolve + harmony and purify all AMR meters. */
+  consumeSeverance(): void {
+    this.resolve = 0;
+    this.harmony[0] = this.harmony[1] = this.harmony[2] = false;
+    for (let k = 0; k < 3; k++) this.resist[k] = Math.max(0, this.resist[k] - SEVERANCE_PURIFY);
   }
 
   isResisted(k: number): boolean {
@@ -226,6 +269,8 @@ export class Weapons {
     this.peakResist = 0;
     this.switches = 0;
     this.mutationsEnabled = false;
+    this.resolve = 0;
+    this.harmony[0] = this.harmony[1] = this.harmony[2] = false;
     for (const m of this.slashMeshes) m.visible = false;
   }
 }

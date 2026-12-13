@@ -4,6 +4,46 @@ Updated after every slice. Newest entry on top.
 
 ---
 
+## Slice 1A.3 — Combat feel, crowd control, audio, Phage Severance  ✅ (2026-12-13)
+
+**Verify:** `cd frontend; npm run build` → exit 0, zero TypeScript errors.
+
+### Parry (Sekiro feel)
+- RMB instantly cancels any slash / whirlwind wind-up or recovery into guard (never locked out).
+- Perfect-deflect window **240 ms** (Emerald 280 ms), **200° frontal arc**; anti-mash penalty kept.
+- **Parry cues** (`ParticleFX.cue`): shrinking gold ring on the attacker's weapon starting 0.45 s before impact — swarmers, elites, and the boss's cleaver hand.
+- Deflect: 60 ms hit-stop, radial gold spark fountain + ring, camera micro-kick, attacker recoils 0.5 s with 1.35× deflect posture; spore bolts still reflect.
+- **Breath of Life:** every Lysis Deathblow heals +15 (boss phases included).
+
+### Sword weight & boss duel
+- Combo lunge-steps raised (6.5 / 8.5 / 4.5); slash 3 is now a heavy horizontal (twist + follow-through) instead of a full spin; 28-sample ribbon trail starting at the tsuba; swarmers hit are knocked back 10 u/s and interrupted (even mid-strike).
+- MRSA-Ω combo = **right slash (0.5 s wind-up) → 0.55 s → left slash → 0.7 s → heavy overhead cleave** (measured 0.51 / 0.56 / 0.71 s). Heavy cleave hits harder; deflecting it rocks the boss back 0.5 s. Thrust (Mikiri) and sweep (Jump) unchanged.
+
+### Crowd control
+- **Attack-token pacing:** max 3 swarmers in wind-up/strike at once (verified: max 3 of 128 over 3 s); token-less swarmers inside 3.4 u circle outward.
+- **R — Cytokine Shockwave (8 s):** cyan 3D wall r=9, knockback, vaporizes enemy spores, AoE posture, boss posture.
+- **C — Phage Whirlwind (6 s):** 0.5 s double 360° spin, two full-circle cuts (r 4.4) with stance-coloured trail.
+- HUD bottom-centre: [R] icon · posture + Bio-Resolve · [C] icon with conic cooldown sweeps.
+
+### Phage Severance (X)
+- `Weapons.resolve` (0–100) gains only from skill: deflect +18, Mikiri +25, air slam +25, deathblow +30, unresisted slash +5. `Weapons.harmony` = stances that landed hits this cycle; **needs 100% AND 2+ stances**.
+- 0.25 s real-time charge at 0.35× with katana raised (tri-colour blade), micro push-in; then 360° true-damage blast r=12 (swarm: 140 HP / 220 posture through any shield; boss: 150 HP, +40% posture, 1.5 s stun or posture break), vaporizes spores, **all AMR meters −35%**, 3 coloured walls + rings + spiral light pillars, sub-bass drop + triple-harmonic FM chime. Resolve + harmony reset after use.
+- HUD: `[X] PHAGE SEVERANCE` bar with Cyan/Amber/Emerald harmony pips; gold pulse + "READY" when both gates are met (plus chime + banner on becoming ready).
+
+### Audio
+- `AudioSynth.installUnlock()` creates/resumes the context on the first `pointerdown`/`keydown` anywhere (verified `running` after first click). `M` toggles mute; top-right speaker button + volume slider.
+- New/rewritten voices: whoosh, flesh/chitin hit, FM deflect CLANG, resisted thud, perilous sting, Mikiri bass boom (soft-clipped), deathblow shatter, shockwave, whirlwind, dash, Severance charge/release.
+
+### Fixes found while verifying
+- Severance used the low deathblow camera → blast walls crossed the lens (white-out). Now a high micro push-in; light pillars skip the camera's spot; short bloom-duck on Severance/Shockwave; mass kills share the particle budget; hit flash softened.
+- X press during hit-stun was lost → ultimate input buffered 0.4 s.
+- Bottom-centre cluster was covered by side panels on narrow viewports → raised z-order; controls card hides below 1150 px.
+
+### Not verified
+- Sound by ear (only that the context runs); hands-on feel of the 240 ms window/cue timing; FPS on Intel UHD alone.
+
+---
+
 ## Slice 1A.2 — Third-person camera + articulated models  ✅ (2026-12-13)
 
 **Verify:** `cd frontend; npm run build` → exit 0, zero TypeScript errors.

@@ -69,6 +69,8 @@ export interface SlashResult {
   hits: number;
   resisted: number;
   effective: number;
+  /** hits that were not reduced by an AMR shield (Bio-Resolve) */
+  unresisted: number;
 }
 
 /** Floating crimson ☣ glyph texture used by every perilous attack. */
@@ -174,6 +176,7 @@ export class SwarmManager {
   private readonly stanceCol = STANCE_COLORS.map((c) => new THREE.Color(c));
   private time = 0;
   private lastDt = 0;
+  private frameKills = 0;
 
   constructor(
     scene: THREE.Scene,
@@ -325,8 +328,11 @@ export class SwarmManager {
 
   applySlash(ev: SlashEvent, weapons: Weapons, host: CombatHost, out: SlashResult): void {
     const s = STANCES[ev.stance];
-    const finalHit = ev.combo === s.comboLen - 1;
-    const mul = finalHit ? 1.3 : 1;
+    const finalHit = ev.kind === 'slash' && ev.combo === s.comboLen - 1;
+    const mul = (ev.mul ?? 1) * (finalHit ? 1.3 : 1);
+    const range = ev.range ?? s.range;
+    const arc = ev.arc ?? s.arc;
+    const full = arc >= Math.PI * 2 - 1e-3;
     this.slashFrontT = 0.3;
     this.slashFrontX = ev.x;
     this.slashFrontZ = ev.z;
@@ -340,13 +346,23 @@ export class SwarmManager {
       const dx = this.x[i] - ev.x;
       const dz = this.z[i] - ev.z;
       const dist = Math.hypot(dx, dz);
-      if (dist - d.r > s.range) continue;
+      if (dist - d.r > range) continue;
       const ang = Math.abs(angleDiff(ev.yaw, Math.atan2(dx, dz)));
-      if (dist > d.r + 0.6 && ang > s.arc / 2 + Math.atan2(d.r, dist)) continue;
+      if (!full && dist > d.r + 0.6 && ang > arc / 2 + Math.atan2(d.r, dist)) continue;
       this.lastSlash[i] = ev.id;
+
+      if (ev.trueDamage) {
+        // Phage Severance: true damage ignores every AMR shield
+        this.flash[i] = 1;
+        this.damage(i, 140 * mul, 220 * mul, 'normal', host, dx, dz, true);
+        out.hits++;
+        out.unresisted++;
+        continue;
+      }
 
       // Elites guard light stances; Amber Phage-Breaker smashes through.
       if (
+        ev.kind === 'slash' &&
         this.type[i] === EnemyType.Elite &&
         !s.breaksGuard &&
         (this.state[i] === S_CHASE || this.state[i] === S_RECOVER) &&
@@ -366,6 +382,7 @@ export class SwarmManager {
       const dmg = weapons.damageFor(ev.stance, this.resist[i], mul);
       this.damage(i, dmg.hp, dmg.posture, dmg.tag, host, dx, dz);
       out.hits++;
+      if (dmg.tag !== 'resisted') out.unresisted++;
       if (dmg.tag === 'resisted') {
         out.resisted++;
         if (!textR) host.floatText(this.x[i], 2.2, this.z[i], 'RESISTED', '#9aa7b8', 15);
@@ -379,7 +396,7 @@ export class SwarmManager {
   }
 
   /** AoE (plunge slam / boss phase shockwave). */
-  applyRadial(x: number, z: number, radius: number, hpDmg: number, postureDmg: number, host: CombatHost): number {
+  applyRadial(x: number, z: number, radius: number, hpDmg: number, postureDmg: number, host: CombatHost, knock = 10): number {
     let n = 0;
     for (let i = 0; i < SWARM_CAP; i++) {
       if (!this.active[i]) continue;
@@ -388,7 +405,16 @@ export class SwarmManager {
       const dist = Math.hypot(dx, dz);
       if (dist > radius + TYPES[this.type[i]].r) continue;
       this.damage(i, hpDmg, postureDmg, 'normal', host, dx, dz);
-      const push = 10 * (1 - dist / (radius + 1));
+      if (!this.active[i]) {
+        n++;
+        continue;
+      }
+      // blasted swarmers are knocked out of their attack
+      if (this.type[i] !== EnemyType.Elite && this.state[i] !== S_STAGGER) {
+        this.state[i] = S_RECOVER;
+        this.timer[i] = Math.max(this.timer[i], 0.6);
+      }
+      const push = knock * (1 - dist / (radius + 1));
       this.vx[i] += (dx / (dist || 1)) * push;
       this.vz[i] += (dz / (dist || 1)) * push;
       n++;
@@ -396,12 +422,12 @@ export class SwarmManager {
     return n;
   }
 
-  private damage(i: number, hpDmg: number, postureDmg: number, tag: DamageTag, host: CombatHost, dx: number, dz: number): void {
+  private damage(i: number, hpDmg: number, postureDmg: number, tag: DamageTag, host: CombatHost, dx: number, dz: number, quiet = false): void {
     const d = TYPES[this.type[i]];
     this.flash[i] = 1;
     const dl = Math.hypot(dx, dz) || 1;
     const sparkCol = tag === 'resisted' ? 0x8899aa : tag === 'effective' ? 0xfff27a : d.color;
-    this.fx.spray(this.x[i], 1, this.z[i], dx / dl, dz / dl, tag === 'resisted' ? 4 : 8, sparkCol, 9);
+    if (!quiet) this.fx.spray(this.x[i], 1, this.z[i], dx / dl, dz / dl, tag === 'resisted' ? 4 : 8, sparkCol, 9);
 
     if (this.state[i] === S_STAGGER) {
       // already broken: only HP damage, posture stays pinned
@@ -425,12 +451,13 @@ export class SwarmManager {
     if (this.checkBreak(i, host)) return;
     // flinch: small fry get interrupted, elites have hyper-armor
     if (this.type[i] !== EnemyType.Elite) {
-      if (this.state[i] === S_WINDUP || this.state[i] === S_CHASE) {
+      // knockback stagger: interrupts wind-ups and shoves the pathogen back
+      if (this.state[i] === S_WINDUP || this.state[i] === S_CHASE || this.state[i] === S_STRIKE) {
         this.state[i] = S_RECOVER;
-        this.timer[i] = 0.32;
+        this.timer[i] = 0.4;
       }
-      this.vx[i] += (dx / dl) * 6;
-      this.vz[i] += (dz / dl) * 6;
+      this.vx[i] += (dx / dl) * 10;
+      this.vz[i] += (dz / dl) * 10;
     }
   }
 
@@ -457,7 +484,9 @@ export class SwarmManager {
   private kill(i: number, host: CombatHost, deathblow: boolean): void {
     const d = TYPES[this.type[i]];
     const big = deathblow || this.type[i] === EnemyType.Elite;
-    this.fx.burst(this.x[i], 0.8, this.z[i], big ? 60 : 22, d.color, big ? 14 : 9, big ? 0.9 : 0.6, big ? 0.22 : 0.15);
+    // mass kills in one frame (Severance / Shockwave) share the particle budget
+    const crowd = this.frameKills++ > 4 ? 0.3 : 1;
+    this.fx.burst(this.x[i], 0.8, this.z[i], Math.ceil((big ? 60 : 22) * crowd), d.color, big ? 14 : 9, big ? 0.9 : 0.6, big ? 0.22 : 0.15, 0.5, crowd < 1 ? 1.4 : 2.2);
     if (this.resist[i] >= 0) this.fx.burst(this.x[i], 0.8, this.z[i], 8, STANCE_COLORS[this.resist[i]], 6, 0.5, 0.1);
     this.audio.enemyDie();
     host.addScore(d.score * (deathblow ? 2 : 1));
@@ -555,12 +584,19 @@ export class SwarmManager {
 
     const px = player.pos.x;
     const pz = player.pos.z;
+    // Attack-token pacing: however big the swarm (32–128), at most 3 swarmers swing at once;
+    // the rest circle and flank. Elites / shooters have their own small budgets.
+    let swarmTokens = 0;
     let tokens = 0;
     for (let i = 0; i < SWARM_CAP; i++) {
       if (!this.active[i]) continue;
       const s = this.state[i];
-      if (s === S_WINDUP || s === S_STRIKE || s === S_PWINDUP || s === S_THRUST) tokens++;
+      if (s === S_WINDUP || s === S_STRIKE || s === S_PWINDUP || s === S_THRUST) {
+        if (this.type[i] === EnemyType.Swarmer) swarmTokens++;
+        else tokens++;
+      }
     }
+    const maxSwarmTokens = 3;
     const maxTokens = 3;
 
     // AMR mutation spread
@@ -629,14 +665,24 @@ export class SwarmManager {
           this.timer[i] -= dt;
           if (this.timer[i] <= 0) this.state[i] = S_CHASE;
         }
+        // swarmers waiting for a token hold a circling ring instead of dogpiling
+        if (t === EnemyType.Swarmer && dist < 3.4 && swarmTokens >= maxSwarmTokens) {
+          const w = (3.4 - dist) / 3.4;
+          const side = this.id[i] % 2 === 0 ? 1 : -1;
+          ax = ax * (1 - w) - ux * w * 1.6 - uz * side * w;
+          az = az * (1 - w) - uz * w * 1.6 + ux * side * w;
+          const l = Math.hypot(ax, az) || 1;
+          ax /= l;
+          az /= l;
+        }
         tvx = ax * speed;
         tvz = az * speed;
         this.cd[i] -= dt;
         if (st === S_CHASE && this.cd[i] <= 0 && !player.dead) {
-          if (t === EnemyType.Swarmer && dist < d.reach + 1.6 && agg > -0.3 && tokens < maxTokens) {
+          if (t === EnemyType.Swarmer && dist < d.reach + 1.6 && agg > -0.3 && swarmTokens < maxSwarmTokens) {
             this.beginWindup(i, d.windup, 0);
-            tokens++;
-          } else if (t === EnemyType.Elite && dist < d.reach + 2.4 && tokens < maxTokens + 1) {
+            swarmTokens++;
+          } else if (t === EnemyType.Elite && dist < d.reach + 2.4 && tokens < maxTokens) {
             if (dist > 2.2 && Math.random() < 0.3) {
               this.state[i] = S_PWINDUP;
               this.timer[i] = 0.55;
@@ -686,7 +732,7 @@ export class SwarmManager {
         if (this.state[i] === S_STRIKE && this.timer[i] <= 0) {
           if (this.combo[i] > 0) {
             this.combo[i]--;
-            this.beginWindup(i, 0.3, this.combo[i]);
+            this.beginWindup(i, 0.36, this.combo[i]);
           } else {
             this.state[i] = S_RECOVER;
             this.timer[i] = 0.45;
@@ -732,6 +778,20 @@ export class SwarmManager {
           this.posture[i] = d.posture * 0.5;
           this.state[i] = S_CHASE;
           this.cd[i] = 0.8;
+        }
+      }
+
+      // shrinking gold parry cue around the attacker's weapon, 0.45 s before the blow lands
+      if (t !== EnemyType.Shooter) {
+        const s2 = this.state[i];
+        let tti = Infinity;
+        if (s2 === S_WINDUP) tti = this.timer[i] + 0.06;
+        else if (s2 === S_STRIKE && !this.resolved[i]) tti = this.timer[i] - 0.1;
+        if (tti <= 0.5) {
+          const fy = Math.sin(this.yaw[i]);
+          const fz = Math.cos(this.yaw[i]);
+          const elite = t === EnemyType.Elite;
+          this.fx.cue(this.x[i] + fy * (elite ? 0.6 : 0.9), elite ? 2.6 : 1.25, this.z[i] + fz * (elite ? 0.6 : 0.9), tti, elite ? 1.1 : 0.75);
         }
       }
 
@@ -789,13 +849,15 @@ export class SwarmManager {
   private react(i: number, o: Outcome, host: CombatHost): void {
     const d = TYPES[this.type[i]];
     if (o === 'deflect') {
-      this.posture[i] += d.deflectPosture;
+      // heavy posture damage + a 0.5 s recoil stagger
+      this.posture[i] += d.deflectPosture * 1.35;
       this.postureIdle[i] = 0;
-      this.vx[i] = -this.ldx[i] * 7;
-      this.vz[i] = -this.ldz[i] * 7;
+      this.vx[i] = -this.ldx[i] * 9;
+      this.vz[i] = -this.ldz[i] * 9;
+      this.flash[i] = 1;
       if (!this.checkBreak(i, host)) {
         this.state[i] = S_RECOVER;
-        this.timer[i] = 0.55;
+        this.timer[i] = 0.5;
         this.cd[i] = d.cdMin;
         this.combo[i] = 0;
       }
@@ -864,6 +926,22 @@ export class SwarmManager {
     this.bsrc[b] = i;
     this.bsrcId[b] = this.id[i];
     this.audio.bolt();
+  }
+
+  /** Destroy enemy spore-bolts inside a radius (Shockwave / Severance). Returns count. */
+  vaporizeBolts(x: number, z: number, radius: number): number {
+    let n = 0;
+    let b = 0;
+    while (b < this.boltCount) {
+      if (this.bowner[b] === 0 && Math.hypot(this.bx[b] - x, this.bz[b] - z) < radius) {
+        this.fx.burst(this.bx[b], 1.15, this.bz[b], 8, 0x9ff8ff, 5, 0.3, 0.09);
+        this.removeBolt(b);
+        n++;
+        continue;
+      }
+      b++;
+    }
+    return n;
   }
 
   private removeBolt(b: number): void {
@@ -1036,7 +1114,7 @@ export class SwarmManager {
       } else if (st === S_STAGGER) {
         this.col.multiplyScalar(0.35).add(this.v3c(0.4, 0.02, 0.05));
       }
-      if (this.flash[i] > 0) this.col.lerp(this.v3c(3, 3, 3), this.flash[i] * 0.8);
+      if (this.flash[i] > 0) this.col.lerp(this.v3c(1.8, 1.8, 1.8), this.flash[i] * 0.7);
 
       if (ty === EnemyType.Elite && rigN < ELITE_RIGS) {
         // articulated rig: body tint follows flash/stagger, blade + core carry the telegraph colour
@@ -1117,6 +1195,7 @@ export class SwarmManager {
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
     }
     for (let r = rigN; r < ELITE_RIGS; r++) this.rigs[r].hide();
+    this.frameKills = 0;
     this.finishMesh(this.aura, auraN);
     this.finishMesh(this.reticle, retN);
     for (let g = glyphN; g < GLYPH_POOL; g++) {

@@ -20,6 +20,15 @@ export interface HudState {
   lockOn: boolean;
   pointerLocked: boolean;
   playing: boolean;
+  shockCd: number;
+  shockMax: number;
+  whirlCd: number;
+  whirlMax: number;
+  resolve: number;
+  harmony: readonly boolean[];
+  severanceReady: boolean;
+  muted: boolean;
+  volume: number;
   boss: { visible: boolean; hp: number; maxHp: number; posture: number; maxPosture: number; phase: number; resist: number };
 }
 
@@ -88,6 +97,16 @@ export class HudOverlay {
   private readonly modal: HTMLElement;
   private readonly crosshair: HTMLElement;
   private readonly lockHint: HTMLElement;
+  private readonly abilityR: { wrap: HTMLElement; shade: HTMLElement; num: HTMLElement };
+  private readonly abilityC: { wrap: HTMLElement; shade: HTMLElement; num: HTMLElement };
+  private readonly resolveWrap: HTMLElement;
+  private readonly resolveFill: HTMLElement;
+  private readonly resolveLabel: HTMLElement;
+  private readonly pips: HTMLElement[] = [];
+  private readonly muteBtn: HTMLButtonElement;
+  private readonly volSlider: HTMLInputElement;
+  onToggleMute: () => void = () => {};
+  onVolume: (v: number) => void = () => {};
   private readonly v = new THREE.Vector3();
   private readonly last = new Map<string, string>();
 
@@ -137,13 +156,54 @@ export class HudOverlay {
     this.bossPostL = el('div', 'h-full bg-gradient-to-l from-orange-300 to-red-500', bpl);
     this.bossPostR = el('div', 'h-full bg-gradient-to-r from-orange-300 to-red-500', bpr);
 
-    // --- bottom-center: player posture (Sekiro style, fills from the middle)
-    this.postureWrap = el('div', 'absolute bottom-24 left-1/2 -translate-x-1/2 w-[340px] h-2.5 flex transition-opacity duration-300', root);
+    // --- bottom-center cluster: [R] | posture + Bio-Resolve | [C]
+    const cluster = el('div', 'absolute bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-4 z-10', root);
+    const ability = (key: string, name: string, color: string) => {
+      const wrap = el('div', 'flex flex-col items-center gap-1', cluster);
+      const icon = el('div', 'relative w-12 h-12 rounded-full border-2 grid place-items-center overflow-hidden bg-[#0a1226]/80', wrap);
+      icon.style.borderColor = color;
+      icon.style.boxShadow = `0 0 10px ${color}`;
+      el('div', 'text-lg font-black', icon, key).style.color = color;
+      const shade = el('div', 'absolute inset-0 rounded-full', icon);
+      const num = el('div', 'absolute inset-0 grid place-items-center text-sm font-black text-white tabular-nums', icon);
+      el('div', 'text-[9px] tracking-[0.2em] text-slate-300 font-semibold', wrap, name);
+      return { wrap: icon, shade, num };
+    };
+    this.abilityR = ability('R', 'SHOCKWAVE', '#22e6ff');
+    const mid = el('div', 'flex flex-col items-center gap-2', cluster);
+    // player posture (Sekiro style, fills from the middle)
+    this.postureWrap = el('div', 'relative w-[340px] h-2.5 flex transition-opacity duration-300', mid);
     const pl = el('div', 'bar-track flex-1 h-full flex justify-end rounded-l-sm', this.postureWrap);
     const pr = el('div', 'bar-track flex-1 h-full rounded-r-sm', this.postureWrap);
     this.postureL = el('div', 'h-full bg-gradient-to-l from-yellow-200 to-orange-500 shadow-[0_0_8px_#ffb020]', pl);
     this.postureR = el('div', 'h-full bg-gradient-to-r from-yellow-200 to-orange-500 shadow-[0_0_8px_#ffb020]', pr);
     el('div', 'absolute left-1/2 -translate-x-1/2 -top-1 w-1 h-4.5 bg-white/80 rounded', this.postureWrap);
+    // Bio-Resolve bar + Tri-Stance Harmony pips
+    this.resolveWrap = el('div', 'w-[340px] rounded-md px-2 py-1 border border-amber-200/20 bg-[#0a1226]/70', mid);
+    const rhead = el('div', 'flex justify-between items-center mb-1', this.resolveWrap);
+    this.resolveLabel = el('div', 'text-[10px] font-black tracking-[0.25em] text-amber-100/80', rhead, '[X] PHAGE SEVERANCE');
+    const pipRow = el('div', 'flex gap-1.5 items-center', rhead);
+    el('div', 'text-[9px] tracking-widest text-slate-400 mr-1', pipRow, 'HARMONY');
+    for (let k = 0; k < 3; k++) {
+      const pip = el('div', 'w-2.5 h-2.5 rotate-45 border', pipRow);
+      pip.style.borderColor = STANCE_CSS[k];
+      this.pips.push(pip);
+    }
+    const rtrack = el('div', 'bar-track h-1.5 rounded-sm', this.resolveWrap);
+    this.resolveFill = el('div', 'bar-fill bg-gradient-to-r from-amber-500 via-yellow-200 to-amber-400', rtrack);
+    this.abilityC = ability('C', 'WHIRLWIND', '#2bff88');
+
+    // --- top-right: audio toggle (clickable)
+    const audioBox = el('div', 'hud-panel absolute top-4 right-4 px-2.5 py-1.5 flex items-center gap-2 pointer-events-auto', root);
+    this.muteBtn = el('button', 'text-lg leading-none cursor-pointer w-6 text-center', audioBox, '🔊') as HTMLButtonElement;
+    this.muteBtn.title = 'Mute / unmute (M)';
+    this.muteBtn.addEventListener('click', () => this.onToggleMute());
+    this.volSlider = el('input', 'w-20 accent-cyan-400 cursor-pointer', audioBox) as HTMLInputElement;
+    this.volSlider.type = 'range';
+    this.volSlider.min = '0';
+    this.volSlider.max = '100';
+    this.volSlider.value = '60';
+    this.volSlider.addEventListener('input', () => this.onVolume(Number(this.volSlider.value) / 100));
 
     this.dbPrompt = el(
       'div',
@@ -177,7 +237,7 @@ export class HudOverlay {
     }
 
     // --- bottom-right: controls + status
-    const ctl = el('div', 'hud-panel absolute bottom-4 right-4 px-3 py-2.5 text-[11px] leading-5 text-slate-300 w-[250px]', root);
+    const ctl = el('div', 'hud-panel absolute bottom-4 right-4 px-3 py-2.5 text-[11px] leading-5 text-slate-300 w-[250px] max-[1150px]:hidden', root);
     ctl.innerHTML = [
       '<div class="tracking-[0.25em] text-slate-400 font-semibold mb-1">CONTROLS</div>',
       '<div><b class="text-white">Mouse</b> look · <b class="text-white">WASD</b> move · <b class="text-white">LMB</b> slash</div>',
@@ -185,6 +245,7 @@ export class HudOverlay {
       '<div><b class="text-white">Shift</b> dash · into <span class="text-rose-400">☣ thrust</span> = Mikiri</div>',
       '<div><b class="text-white">Space</b> jump <span class="text-rose-400">☣ sweeps</span> · LMB in air = slam</div>',
       '<div><b class="text-white">1/2/3 · Q/E · Wheel</b> stance · <b class="text-white">F / MMB</b> lock-on</div>',
+      '<div><b class="text-white">R</b> shockwave · <b class="text-white">C</b> whirlwind · <b class="text-amber-300">X</b> severance · <b class="text-white">M</b> mute</div>',
     ].join('');
     this.statsText = el('div', 'mt-1.5 pt-1.5 border-t border-white/10 text-[10px] text-slate-400 tabular-nums', ctl);
 
@@ -258,6 +319,42 @@ export class HudOverlay {
 
     this.dbPrompt.classList.toggle('hidden', !s.deathblowReady);
     this.crosshair.classList.toggle('hidden', !s.playing || s.lockOn);
+
+    // ability cooldowns (conic sweep + seconds)
+    for (const [a, cd, max, key] of [
+      [this.abilityR, s.shockCd, s.shockMax, 'r'],
+      [this.abilityC, s.whirlCd, s.whirlMax, 'c'],
+    ] as const) {
+      const pct = cd > 0 ? Math.round((cd / max) * 100) : 0;
+      this.set(`ab${key}`, a.num, cd > 0 ? String(Math.ceil(cd)) : '');
+      const bg = pct > 0 ? `conic-gradient(rgba(4,8,20,0.78) ${pct}%, transparent ${pct}%)` : 'transparent';
+      if (this.last.get(`abg${key}`) !== bg) {
+        this.last.set(`abg${key}`, bg);
+        a.shade.style.background = bg;
+        a.wrap.style.opacity = pct > 0 ? '0.75' : '1';
+      }
+    }
+
+    // Bio-Resolve + Harmony
+    this.set('res', this.resolveFill, `${s.resolve.toFixed(1)}%`, 'width');
+    for (let k = 0; k < 3; k++) {
+      const on = s.harmony[k];
+      const v = `${on}`;
+      if (this.last.get(`pip${k}`) !== v) {
+        this.last.set(`pip${k}`, v);
+        this.pips[k].style.background = on ? STANCE_CSS[k] : 'transparent';
+        this.pips[k].style.boxShadow = on ? `0 0 8px ${STANCE_CSS[k]}` : 'none';
+      }
+    }
+    const readyKey = `${s.severanceReady}`;
+    if (this.last.get('sevReady') !== readyKey) {
+      this.last.set('sevReady', readyKey);
+      this.resolveWrap.classList.toggle('resolve-ready', s.severanceReady);
+      this.resolveLabel.textContent = s.severanceReady ? '[X] PHAGE SEVERANCE — READY' : '[X] PHAGE SEVERANCE';
+    }
+
+    // audio toggle
+    this.set('mute', this.muteBtn, s.muted || s.volume === 0 ? '🔇' : s.volume < 0.4 ? '🔉' : '🔊');
     this.lockHint.classList.toggle('hidden', !s.playing || s.pointerLocked);
     this.set('stats', this.statsText, `${s.fps.toFixed(0)} FPS · ${s.alive} pathogens · AI: Local Heuristic${s.lockOn ? ' · LOCK-ON' : ''}`);
 

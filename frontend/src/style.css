@@ -65,6 +65,26 @@ canvas {
   }
 }
 
+/* Phage Severance ready: gold pulse */
+.resolve-ready {
+  border-color: rgba(255, 211, 77, 0.9) !important;
+  animation: resolvePulse 0.9s ease-in-out infinite;
+}
+
+.resolve-ready .bar-fill {
+  background: linear-gradient(90deg, #22e6ff, #ffd34d, #2bff88) !important;
+}
+
+@keyframes resolvePulse {
+  0%,
+  100% {
+    box-shadow: 0 0 6px rgba(255, 211, 77, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 22px rgba(255, 211, 77, 1), inset 0 0 10px rgba(255, 211, 77, 0.4);
+  }
+}
+
 .vignette-hurt {
   background: radial-gradient(ellipse at center, transparent 55%, rgba(255, 30, 60, 0.45) 100%);
 }

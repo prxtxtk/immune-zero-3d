@@ -10,6 +10,8 @@ const R = 2.2;
 const MAX_HP = 760;
 const MAX_POSTURE = 280;
 const SWEEP_RADIUS = 11;
+/** Wind-up before each combo hit: right slash, left slash, delayed heavy overhead. */
+const COMBO_WINDUP = [0.5, 0.55, 0.7] as const;
 
 type BossState =
   | 'hidden'
@@ -93,6 +95,7 @@ export class Boss {
   private readonly light: THREE.PointLight;
   private readonly col = new THREE.Color();
   private lastDt = 0;
+  private readonly cueP = new THREE.Vector3();
   /** Chest height for camera framing / lock marker. */
   readonly centerY = 3.2;
 
@@ -287,11 +290,26 @@ export class Boss {
     const dx = this.pos.x - ev.x;
     const dz = this.pos.z - ev.z;
     const dist = Math.hypot(dx, dz);
-    if (dist - R > s.range) return 0;
+    const range = ev.range ?? s.range;
+    const arc = ev.arc ?? s.arc;
+    if (dist - R > range) return 0;
     const ang = Math.abs(angleDiff(ev.yaw, Math.atan2(dx, dz)));
-    if (ang > s.arc / 2 + Math.atan2(R, dist)) return 0;
+    if (arc < Math.PI * 2 - 1e-3 && ang > arc / 2 + Math.atan2(R, dist)) return 0;
     this.lastSlash = ev.id;
     this.flash = 1;
+
+    if (ev.trueDamage) {
+      // Phage Severance: true damage through every shield + heavy posture + 1.5 s stagger
+      this.fx.burst(this.pos.x, 3, this.pos.z, 40, 0xffffff, 12, 0.7, 0.18);
+      if (this.state !== 'stagger') {
+        this.hp = Math.max(0, this.hp - 150);
+        this.posture += MAX_POSTURE * 0.4;
+        this.postureIdle = 0;
+        if (this.hp <= 0 || this.posture >= MAX_POSTURE) this.enterStagger(host);
+        else this.stun(1.5);
+      }
+      return 1;
+    }
 
     if (this.state === 'stagger') {
       this.hp = Math.max(1, this.hp - s.hpDmg * 0.5);
@@ -299,7 +317,7 @@ export class Boss {
       return 1;
     }
     // MRSA-Omega guards light stances while idle; Amber smashes through
-    if (!s.breaksGuard && this.state === 'idle' && Math.random() < 0.35) {
+    if (ev.kind === 'slash' && !s.breaksGuard && this.state === 'idle' && Math.random() < 0.35) {
       this.posture += s.postureDmg * 0.5;
       this.postureIdle = 0;
       this.fx.spray(this.pos.x, 1.5, this.pos.z, -dx, -dz, 8, 0xfff2b0, 9);
@@ -308,7 +326,7 @@ export class Boss {
       this.checkBreak(host);
       return 1;
     }
-    const dmg = weapons.damageFor(ev.stance, this.resist, ev.combo === s.comboLen - 1 ? 1.3 : 1);
+    const dmg = weapons.damageFor(ev.stance, this.resist, (ev.mul ?? 1) * (ev.kind === 'slash' && ev.combo === s.comboLen - 1 ? 1.3 : 1));
     this.hp -= dmg.hp;
     this.posture += dmg.posture;
     this.postureIdle = 0;
@@ -348,6 +366,17 @@ export class Boss {
     this.fx.burst(x, 1.5, z, 18, 0xffd34d, 9, 0.45, 0.14);
     this.applyRadial(this.pos.x, this.pos.z, 0, 35, 55, host);
     return true;
+  }
+
+  /** Interrupt whatever the boss is doing with a short non-deathblow stun. */
+  stun(seconds: number): void {
+    if (!this.targetable || this.state === 'stagger') return;
+    this.sweepRing.visible = false;
+    this.vx = this.vz = 0;
+    this.comboLeft = 0;
+    this.state = 'recover';
+    this.timer = seconds;
+    this.cd = Math.max(this.cd, 0.6);
   }
 
   private checkBreak(host: CombatHost): boolean {
@@ -500,10 +529,11 @@ export class Boss {
         faceTarget = false;
         if (!this.resolved && this.timer <= 0.13) {
           this.resolved = true;
-          this.fx.ring(this.pos.x + this.ldx * 2.5, this.pos.z + this.ldz * 2.5, 0xffd890, 2.2, 0.25);
-          if (dist < R + 2.4) {
-            const o = host.incoming('normal', this.pos.x, this.pos.z, 14, 20);
-            this.react(o, host, this.comboLeft === 0);
+          const heavy = this.comboIdx === 2;
+          this.fx.ring(this.pos.x + this.ldx * 2.5, this.pos.z + this.ldz * 2.5, 0xffd890, heavy ? 3.4 : 2.2, 0.25);
+          if (dist < R + 2.6) {
+            const o = host.incoming('normal', this.pos.x, this.pos.z, heavy ? 22 : 14, heavy ? 32 : 20);
+            this.react(o, host, heavy);
           }
         }
         if (this.state === 'combo_strike' && this.timer <= 0) {
@@ -511,7 +541,8 @@ export class Boss {
             this.comboLeft--;
             this.comboIdx++;
             this.state = 'combo_windup';
-            this.timer = 0.3 / f;
+            // clang ... clang ...... CLANG — the heavy overhead is deliberately delayed
+            this.timer = COMBO_WINDUP[Math.min(2, this.comboIdx)] * (this.phase === 2 ? 0.9 : 1);
             this.audio.windup();
           } else {
             this.toRecover(0.6);
@@ -637,6 +668,15 @@ export class Boss {
         break;
     }
 
+    // shrinking gold parry cue on the cleaver 0.45 s before each combo blow lands
+    let tti = Infinity;
+    if (this.state === 'combo_windup') tti = this.timer + 0.07;
+    else if (this.state === 'combo_strike' && !this.resolved) tti = this.timer - 0.13;
+    if (tti <= 0.5) {
+      this.wristR.getWorldPosition(this.cueP);
+      this.fx.cue(this.cueP.x, this.cueP.y, this.cueP.z, tti, this.comboIdx === 2 ? 2.6 : 2.0);
+    }
+
     // posture regen (slower when wounded)
     if (this.postureIdle > 2 && this.state !== 'stagger' && this.posture > 0) {
       this.posture = Math.max(0, this.posture - dt * 20 * (0.3 + 0.7 * (this.hp / MAX_HP)));
@@ -670,11 +710,12 @@ export class Boss {
     this.render(camera);
   }
 
+  /** Rhythmic 3-hit sword combo: right slash -> 0.55 s -> left slash -> 0.7 s -> heavy overhead cleave. */
   private startCombo(): void {
-    this.comboLeft = this.phase === 2 ? 3 : 2; // 3 (or 4) rhythmic deflectable hits
+    this.comboLeft = 2;
     this.comboIdx = 0;
     this.state = 'combo_windup';
-    this.timer = 0.42;
+    this.timer = COMBO_WINDUP[0] * (this.phase === 2 ? 0.9 : 1);
     this.audio.windup();
   }
 
@@ -697,12 +738,15 @@ export class Boss {
 
   private react(o: Outcome, host: CombatHost, finalHit: boolean): void {
     if (o === 'deflect') {
-      this.posture += finalHit ? 36 : 26;
+      this.posture += finalHit ? 42 : 28;
       this.postureIdle = 0;
+      this.flash = 1;
       if (this.checkBreak(host)) return;
       if (finalHit) {
-        this.vx = -this.ldx * 6;
-        this.vz = -this.ldz * 6;
+        // deflecting the heavy cleave rocks the colossus back for 0.5 s
+        this.toRecover(0.5);
+        this.vx = -this.ldx * 7;
+        this.vz = -this.ldz * 7;
       }
     } else if (o === 'guard') {
       this.posture += 4;
@@ -739,40 +783,58 @@ export class Boss {
     let lel = -0.4;
     let thA = walking ? s * 0.45 : 0;
     let rate = 8;
-    const side = this.comboIdx % 2 === 1;
+    // combo hit 0 = right slash, 1 = left (backhand) slash, 2 = delayed heavy overhead cleave
+    const hit = Math.min(2, this.comboIdx);
 
     switch (this.state) {
       case 'combo_windup':
-        rate = 18;
+        rate = 16;
         lean = -0.15;
-        if (side) {
+        lx = -0.9;
+        if (hit === 0) {
           ax = -1.55;
-          ay = 1.35;
+          ay = 1.45; // cocked far to the right
           el = -0.3;
           wr = -0.1;
-          twist = 0.45;
+          twist = 0.5;
+        } else if (hit === 1) {
+          ax = -1.6;
+          ay = -1.35; // carried across to the left for the backhand
+          el = -0.45;
+          wr = -0.1;
+          twist = -0.55;
         } else {
-          ax = -2.85; // cleaver raised overhead
-          ay = 0.1;
-          el = -0.35;
-          wr = -0.2;
+          ax = -3.0; // cleaver raised high overhead, held... held...
+          ay = 0.05;
+          el = -0.25;
+          wr = -0.15;
+          lean = -0.3;
+          hipY = 2.45;
+          lx = -2.6;
         }
-        lx = -0.9;
         break;
       case 'combo_strike': {
         rate = 45;
         lean = 0.35;
-        if (side) {
-          ax = -1.5;
-          ay = -1.3;
+        if (hit === 0) {
+          ax = -1.45;
+          ay = -1.35;
           el = -0.1;
           wr = 0;
           twist = -0.5;
-        } else {
-          ax = -0.45;
-          ay = 0;
+        } else if (hit === 1) {
+          ax = -1.45;
+          ay = 1.3;
           el = -0.1;
-          wr = -0.15;
+          wr = 0;
+          twist = 0.5;
+        } else {
+          ax = -0.35;
+          ay = 0;
+          el = -0.05;
+          wr = -0.1;
+          lean = 0.6;
+          hipY = 2.0;
         }
         break;
       }

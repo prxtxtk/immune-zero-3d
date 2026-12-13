@@ -10,9 +10,9 @@ import { AudioSynth } from './AudioSynth';
 import { Boss } from './Boss';
 import { Input } from './Input';
 import { ParticleFX } from './ParticleFX';
-import { Player, type SlashEvent } from './Player';
+import { Player, SHOCKWAVE_COOLDOWN, WHIRL_COOLDOWN, type SlashEvent } from './Player';
 import { SwarmManager, type SlashResult } from './SwarmManager';
-import { STANCES, Weapons } from './Weapons';
+import { RESOLVE_GAIN, STANCES, Weapons } from './Weapons';
 import {
   ARENA_RADIUS,
   EnemyType,
@@ -38,6 +38,11 @@ const CAM_LOOK_AHEAD = 3.0;
 const CAM_PITCH0 = Math.asin((CAM_HEIGHT - CAM_LOOK_Y) / CAM_DIST);
 const MOUSE_SENS = 0.0024;
 const LOCK_RANGE = 24;
+const SHOCK_RADIUS = 9;
+/** Phage Severance: real-time slow-mo charge and its time scale. */
+const SEVERANCE_CHARGE = 0.25;
+const SEVERANCE_SCALE = 0.35;
+const SEVERANCE_RADIUS = 12;
 
 interface SpawnRule {
   type: EnemyTypeId;
@@ -125,6 +130,10 @@ export class GameEngine implements CombatHost {
 
   private hitStopT = 0;
   private slowMoT = 0;
+  private sevChargeT = 0;
+  private sevZoom = 0;
+  private bloomDuck = 0;
+  private wasSeveranceReady = false;
   private zoomT = 0;
   private shakeAmt = 0;
   private readonly shakeDir = new THREE.Vector2();
@@ -150,7 +159,7 @@ export class GameEngine implements CombatHost {
   private readonly rimMat: THREE.MeshBasicMaterial;
   private readonly sporeMat: THREE.ShaderMaterial;
   private readonly pillarMats: THREE.MeshBasicMaterial[] = [];
-  private readonly slashOut: SlashResult = { hits: 0, resisted: 0, effective: 0 };
+  private readonly slashOut: SlashResult = { hits: 0, resisted: 0, effective: 0, unresisted: 0 };
 
   constructor(stage: HTMLElement, hudRoot: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
@@ -222,8 +231,28 @@ export class GameEngine implements CombatHost {
       this.fovKick = Math.max(this.fovKick, 0.8);
     };
     this.player.onJump = () => this.audio.jump();
+    this.player.onShockwave = (x, z) => this.castShockwave(x, z);
+    this.player.onWhirl = () => {
+      this.audio.whirl();
+      this.fovKick = Math.max(this.fovKick, 0.4);
+    };
+    this.player.onSeveranceRequest = () => this.beginSeverance();
     this.player.reset();
     this.snapCamera();
+
+    // audio: unlock on the very first gesture anywhere; M toggles mute; HUD speaker button
+    this.audio.installUnlock();
+    this.hud.onToggleMute = () => {
+      this.audio.init();
+      this.audio.toggleMute();
+    };
+    this.hud.onVolume = (v) => {
+      this.audio.init();
+      this.audio.setVolume(v);
+    };
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'KeyM' && !e.repeat) this.audio.toggleMute();
+    });
 
     window.addEventListener('resize', () => this.resize());
     window.addEventListener('keydown', (e) => {
@@ -273,13 +302,17 @@ export class GameEngine implements CombatHost {
     switch (o) {
       case 'deflect':
         this.audio.clang();
-        this.fx.spray(cx, 1.4, cz, -dz / dl, dx / dl, 14, 0xffd34d, 13);
-        this.fx.spray(cx, 1.4, cz, dz / dl, -dx / dl, 14, 0xffd34d, 13);
-        this.fx.burst(cx, 1.4, cz, 10, 0xfff2b0, 5, 0.25, 0.1, 0.5, 3);
-        this.hitStop(0.055);
-        this.shake(0.18, dx / dl, dz / dl);
-        this.recoil = 1;
+        // bright radial gold spark fountain + side sprays
+        this.fx.burst(cx, 1.5, cz, 34, 0xffd34d, 12, 0.55, 0.11, 0.95, 3.2, 14);
+        this.fx.spray(cx, 1.5, cz, -dz / dl, dx / dl, 12, 0xffe9a0, 14);
+        this.fx.spray(cx, 1.5, cz, dz / dl, -dx / dl, 12, 0xffe9a0, 14);
+        this.fx.ring(cx, cz, 0xffd34d, 1.8, 0.22);
+        this.hitStop(0.06);
+        this.shake(0.2, dx / dl, dz / dl);
+        this.recoil = 1; // camera micro-kick
         this.stats.deflects++;
+        this.weapons.addResolve(RESOLVE_GAIN.deflect);
+        this.floatText(cx, 2.4, cz, 'DEFLECT', '#ffd34d', 15);
         this.addScore(25);
         break;
       case 'guard':
@@ -314,6 +347,7 @@ export class GameEngine implements CombatHost {
         this.shake(0.7, dx / dl, dz / dl);
         this.fovKick = 1;
         this.stats.mikiris++;
+        this.weapons.addResolve(RESOLVE_GAIN.mikiri);
         this.addScore(300);
         break;
     }
@@ -359,6 +393,8 @@ export class GameEngine implements CombatHost {
     this.victory = false;
     this.lock = null;
     this.stressMode = false;
+    this.sevChargeT = 0;
+    this.wasSeveranceReady = false;
     this.stats.deflects = this.stats.mikiris = this.stats.deathblows = 0;
     this.weapons.reset();
     this.player.reset();
@@ -433,6 +469,15 @@ export class GameEngine implements CombatHost {
         lockOn: this.lock !== null,
         pointerLocked: this.input.locked,
         playing: this.state === 'playing',
+        shockCd: this.player.shockCd,
+        shockMax: SHOCKWAVE_COOLDOWN,
+        whirlCd: this.player.whirlCd,
+        whirlMax: WHIRL_COOLDOWN,
+        resolve: this.weapons.resolve,
+        harmony: this.weapons.harmony,
+        severanceReady: this.weapons.severanceReady,
+        muted: this.audio.muted,
+        volume: this.audio.level,
         boss: {
           visible: this.boss.active && this.boss.state !== 'intro',
           hp: this.boss.hp,
@@ -451,7 +496,12 @@ export class GameEngine implements CombatHost {
 
   private simulate(realDt: number): void {
     let scale = 1;
-    if (this.hitStopT > 0) {
+    if (this.sevChargeT > 0) {
+      // Phage Severance charge: dramatic 0.35x slow-mo, then release
+      this.sevChargeT -= realDt;
+      scale = SEVERANCE_SCALE;
+      if (this.sevChargeT <= 0) this.releaseSeverance();
+    } else if (this.hitStopT > 0) {
       this.hitStopT -= realDt;
       scale = 0;
     } else if (this.slowMoT > 0) {
@@ -474,8 +524,16 @@ export class GameEngine implements CombatHost {
     const lockYaw = hasLock ? Math.atan2(this.lockPos.x - p.pos.x, this.lockPos.z - p.pos.z) : null;
     p.update(dt, this.input, this.camYaw, lockYaw, this.weapons.stance, () => this.tryDeathblow());
     this.weapons.update(dt);
+    this.fx.cueBegin();
     this.swarm.update(dt, p, this.weapons, this, this.camera, realDt);
     this.boss.update(dt, p, this.weapons, this, this.swarm, this.camera);
+    this.fx.cueEnd(this.camera);
+    const ready = this.weapons.severanceReady;
+    if (ready && !this.wasSeveranceReady) {
+      this.audio.ready();
+      this.hud.banner('PHAGE SEVERANCE READY', 'Press X', '#ffd34d', 1.4);
+    }
+    this.wasSeveranceReady = ready;
     if (!this.stressMode) this.updateWaves(dt);
     this.fx.update(dt);
     this.audio.setIntensity(Math.min(1, this.swarm.alive / 30 + (this.boss.active ? 0.5 : 0)));
@@ -593,9 +651,9 @@ export class GameEngine implements CombatHost {
       const res = this.boss.deathblow(this, this.swarm);
       this.deathblowFX(this.boss.pos.x, this.boss.pos.z, true);
       this.stats.deathblows++;
+      this.breathOfLife();
       if (res === 'phase') {
         this.addScore(2000);
-        p.heal(25);
         this.hud.banner('PHASE NODE LYSED', 'MRSA-Ω mutates into its Omega form', '#ff4060', 2.4);
       } else {
         this.addScore(5000);
@@ -612,12 +670,21 @@ export class GameEngine implements CombatHost {
       const t = this.swarm.executeDeathblow(i, this);
       this.deathblowFX(ex, ez, t === EnemyType.Elite);
       this.stats.deathblows++;
-      p.heal(t === EnemyType.Elite ? 15 : 4);
+      this.breathOfLife();
       this.floatText(ex, 2.8, ez, 'LYSIS', '#ff4060', t === EnemyType.Elite ? 24 : 16);
       this.swarm.deathblowCandidate = -1;
       return true;
     }
     return false;
+  }
+
+  /** Breath of Life: every Lysis Deathblow restores +15 Vitality and +30% Bio-Resolve. */
+  private breathOfLife(): void {
+    const p = this.player;
+    p.heal(15);
+    this.weapons.addResolve(RESOLVE_GAIN.deathblow);
+    this.floatText(p.pos.x, 2.9, p.pos.z, '+15 VITALITY', '#2bff88', 15);
+    this.fx.burst(p.pos.x, 1.2, p.pos.z, 16, 0x2bff88, 4, 0.7, 0.1, 0.95, 2, -2);
   }
 
   private deathblowFX(x: number, z: number, big: boolean): void {
@@ -629,17 +696,29 @@ export class GameEngine implements CombatHost {
   }
 
   private onSlash(e: SlashEvent): void {
-    this.weapons.spawnSlash(e.x, this.player.y, e.z, e.yaw, e.stance, e.combo, STANCES[e.stance].dur);
-    this.audio.slash(e.stance, e.combo);
+    if (e.kind === 'slash') {
+      this.weapons.spawnSlash(e.x, this.player.y, e.z, e.yaw, e.stance, e.combo, STANCES[e.stance].dur);
+      this.audio.slash(e.stance, e.combo);
+    } else if (e.kind === 'whirl') {
+      this.fx.ring(e.x, e.z, STANCE_COLORS[e.stance], (e.range ?? 4) + 0.5, 0.3);
+      this.fx.burst(e.x, 1.2, e.z, 18, STANCE_COLORS[e.stance], 9, 0.4, 0.1, 0.2);
+    }
     const out = this.slashOut;
-    out.hits = out.resisted = out.effective = 0;
+    out.hits = out.resisted = out.effective = out.unresisted = 0;
     this.swarm.applySlash(e, this.weapons, this, out);
     const b = this.boss.applySlash(e, this.weapons, this);
     if (b !== 0) {
       out.hits++;
       if (b < 0) out.resisted++;
+      else out.unresisted++;
+    }
+    if (e.kind === 'severance') {
+      if (out.hits > 0) this.addScore(out.hits * 50);
+      return;
     }
     this.weapons.addHits(e.stance, out.hits);
+    if (out.hits > 0) this.weapons.markHarmony(e.stance); // Tri-Stance Harmony pip
+    if (out.unresisted > 0) this.weapons.addResolve(RESOLVE_GAIN.unresistedHit);
     if (out.hits > 0) {
       if (out.resisted > 0) this.audio.thud();
       else if (out.effective > 0) this.audio.effective();
@@ -657,7 +736,73 @@ export class GameEngine implements CombatHost {
     this.swarm.applyRadial(x, z, 3.6, 16, 36, this);
     this.boss.applyRadial(x, z, 3.6, 20, 45, this);
     this.weapons.addHits(this.weapons.stance, 1);
+    this.weapons.addResolve(RESOLVE_GAIN.airSlam);
     this.shake(0.5);
+  }
+
+  // ------------------------------------------------------------------ abilities
+
+  /** R — Cytokine Shockwave: expanding cyan wall, knockback, bolt vaporize, AoE posture. */
+  private castShockwave(x: number, z: number): void {
+    this.audio.shockwave();
+    this.fx.wall(x, z, 0x22e6ff, SHOCK_RADIUS, 0.55, 1.8);
+    this.fx.ring(x, z, 0x7ff8ff, SHOCK_RADIUS, 0.5);
+    this.fx.burst(x, 1, z, 28, 0x22e6ff, 14, 0.5, 0.11, 0.3, 1.4);
+    const hit = this.swarm.applyRadial(x, z, SHOCK_RADIUS, 8, 34, this, 18);
+    const vapor = this.swarm.vaporizeBolts(x, z, SHOCK_RADIUS + 0.5);
+    this.boss.applyRadial(x, z, SHOCK_RADIUS, 0, 30, this);
+    if (vapor > 0) this.floatText(x, 2.6, z, `${vapor} SPORES VAPORIZED`, '#9ff8ff', 13);
+    this.addScore(hit * 15);
+    this.shake(0.45);
+    this.fovKick = Math.max(this.fovKick, 0.5);
+    this.bloomDuck = Math.max(this.bloomDuck, 0.6);
+  }
+
+  /** X — Phage Severance gate: 100% Bio-Resolve AND Tri-Stance Harmony. */
+  private beginSeverance(): boolean {
+    if (!this.weapons.severanceReady || this.sevChargeT > 0) return false;
+    this.sevChargeT = SEVERANCE_CHARGE;
+    this.sevZoom = 1; // micro push-in (stays high so the blast walls never cross the lens)
+    this.bloomDuck = 1;
+    this.audio.severanceCharge();
+    const p = this.player.pos;
+    this.floatText(p.x, 3.2, p.z, 'PHAGE SEVERANCE', '#ffffff', 22);
+    this.fx.burst(p.x, 2.5, p.z, 20, 0x22e6ff, 3, 0.4, 0.1, 0.9, 2, -3);
+    this.fx.burst(p.x, 2.5, p.z, 20, 0xffb020, 3, 0.4, 0.1, 0.9, 2, -3);
+    this.fx.burst(p.x, 2.5, p.z, 20, 0x2bff88, 3, 0.4, 0.1, 0.9, 2, -3);
+    return true;
+  }
+
+  /** 360° Triple-Helix Crescent: true damage r=12, shatters projectiles, purifies AMR −35%. */
+  private releaseSeverance(): void {
+    const p = this.player;
+    const x = p.pos.x;
+    const z = p.pos.z;
+    p.releaseSeverance(this.weapons.stance); // emits the true-damage 360° slash event
+    this.swarm.vaporizeBolts(x, z, SEVERANCE_RADIUS + 0.5);
+    this.weapons.consumeSeverance();
+    this.audio.severance();
+    const cols = STANCE_COLORS;
+    for (let k = 0; k < 3; k++) {
+      this.fx.wall(x, z, cols[k], SEVERANCE_RADIUS * (0.86 + k * 0.07), 0.6 + k * 0.12, 1.3 - k * 0.3);
+      this.fx.ring(x, z, cols[k], SEVERANCE_RADIUS + k * 0.6, 0.55 + k * 0.15);
+      this.fx.burst(x, 1.2, z, 24, cols[k], 16, 0.7, 0.12, 0.4, 1.3);
+    }
+    // vertical light pillars spiralling out through the blast radius (never on top of the camera)
+    const cam = this.camera.position;
+    for (let k = 0; k < 12; k++) {
+      const a = k * 2.399963 + this.missionTime;
+      const r = 2.5 + (k / 12) * (SEVERANCE_RADIUS - 2.5);
+      const px = x + Math.cos(a) * r;
+      const pz = z + Math.sin(a) * r;
+      if (Math.hypot(px - cam.x, pz - cam.z) < 4) continue;
+      this.fx.pillar(px, pz, cols[k % 3], 0.7 + (k % 4) * 0.08);
+    }
+    this.floatText(x, 3.4, z, 'AMR PURIFIED −35%', '#ffffff', 17);
+    this.bloomDuck = 1;
+    this.hitStop(0.08);
+    this.shake(1.1);
+    this.fovKick = 1;
   }
 
   // ------------------------------------------------------------------ waves
@@ -712,7 +857,7 @@ export class GameEngine implements CombatHost {
     const rx = -fz; // right vector of (sin, cos)
     const rz = fx;
     // deathblow: drop to a low, close execution angle
-    const dist = CAM_DIST * (1 - 0.42 * zoomK) - this.recoil * 0.6;
+    const dist = CAM_DIST * (1 - 0.42 * zoomK) * (1 - 0.18 * this.sevZoom) - this.recoil * 0.6;
     const pitch = this.camPitch * (1 - 0.75 * zoomK) - 0.05 * zoomK;
     const shoulder = CAM_SHOULDER * (1 + 0.6 * zoomK);
     const pivotY = p.y * 0.5 + CAM_LOOK_Y - 0.5 * zoomK;
@@ -770,6 +915,10 @@ export class GameEngine implements CombatHost {
 
     // FOV punch (dash / Mikiri) + deflect recoil decay
     this.fovKick *= Math.exp(-dt * 4.5);
+    this.sevZoom *= Math.exp(-dt * (this.sevChargeT > 0 ? 0.5 : 3));
+    // bloom duck: big AoE moments briefly lower bloom so stacked additive FX never white out
+    this.bloomDuck *= Math.exp(-dt * 1.6);
+    this.bloom.strength = 0.9 * (1 - 0.6 * this.bloomDuck);
     this.recoil *= Math.exp(-dt * 9);
     const fov = CAM_FOV + (CAM_FOV_PUNCH - CAM_FOV) * this.fovKick + zoomK * 4;
     if (Math.abs(fov - this.camera.fov) > 0.01) {

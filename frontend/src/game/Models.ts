@@ -111,7 +111,7 @@ export function buildEliteGeometry(): THREE.BufferGeometry {
 
 // ------------------------------------------------------------------ blade-ribbon trail
 
-const TRAIL_N = 20;
+const TRAIL_N = 28;
 
 /** Ribbon swept between a blade's base and tip over the last N frames. Additive: black = invisible. */
 export class BladeTrail {
@@ -238,9 +238,13 @@ const SLASH_A1: ArmPose = { x: -0.85, y: -1.35, z: -0.2, wx: -0.2, wz: 0 };
 // slash B: reverse upward cleave, low left -> high right
 const SLASH_B0: ArmPose = { x: -0.55, y: -1.1, z: 0, wx: -0.2, wz: 0 };
 const SLASH_B1: ArmPose = { x: -2.75, y: 0.95, z: 0.25, wx: -0.45, wz: 0 };
-// slash C: horizontal spinning finisher (body spins 360°)
-const SLASH_C0: ArmPose = { x: -1.55, y: 0.9, z: 0, wx: -0.1, wz: 0 };
-const SLASH_C1: ArmPose = { x: -1.55, y: -0.6, z: 0, wx: -0.1, wz: 0 };
+// slash C: heavy horizontal finisher, wound far right, carried through to the left with a body twist
+const SLASH_C0: ArmPose = { x: -1.5, y: 1.55, z: 0.1, wx: -0.1, wz: 0 };
+const SLASH_C1: ArmPose = { x: -1.6, y: -1.7, z: -0.1, wx: -0.05, wz: 0 };
+// abilities
+const POSE_WHIRL: ArmPose = { x: -1.55, y: 0.35, z: 0, wx: -0.05, wz: 0 };
+const POSE_ULT_RAISE: ArmPose = { x: -3.05, y: 0.1, z: 0, wx: -0.05, wz: 0 };
+const POSE_SHOCK: ArmPose = { x: -0.9, y: 0.7, z: 0.4, wx: -0.9, wz: 0 };
 
 export interface PlayerAnimInput {
   dt: number;
@@ -262,6 +266,14 @@ export interface PlayerAnimInput {
   stanceColor: THREE.Color;
   /** yaw turn rate (rad/s), drives scarf sway */
   turnRate: number;
+  /** Phage Whirlwind progress 0..1, or -1 */
+  whirl: number;
+  /** Cytokine Shockwave cast pose progress 0..1, or -1 */
+  shock: number;
+  /** Phage Severance: katana raised overhead (slow-mo charge) */
+  ultRaise: boolean;
+  /** Phage Severance 360° release progress 0..1, or -1 */
+  ultSpin: number;
 }
 
 /**
@@ -389,7 +401,7 @@ export class PlayerModel {
     const blade = mesh(new THREE.BoxGeometry(0.04, 2.05, 0.1), this.bladeMat, this.wristR, 0, -1.18, 0);
     blade.name = 'blade';
     mesh(new THREE.ConeGeometry(0.05, 0.18, 4), this.bladeMat, this.wristR, 0, -2.28, 0, Math.PI, 0, 0);
-    this.bladeBase.position.y = -0.35;
+    this.bladeBase.position.y = -0.2; // wider ribbon: trail starts near the tsuba
     this.bladeTip.position.y = -2.3;
     this.wristR.add(this.bladeBase, this.bladeTip);
     this.flareMat = new THREE.MeshBasicMaterial({ color: 0xffd34d, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
@@ -502,9 +514,27 @@ export class PlayerModel {
       else if (variant === 1) target = lerpPose(this.tmpPose, SLASH_B0, SLASH_B1, k);
       else {
         target = lerpPose(this.tmpPose, SLASH_C0, SLASH_C1, k);
-        spin = -k * Math.PI * 2;
+        spin = 0.5 - k * 1.3; // wind-up twist, then heavy follow-through
       }
       snap = a.slash < 0.18 ? 30 : 60;
+    }
+    if (a.whirl >= 0) {
+      target = POSE_WHIRL;
+      snap = 60;
+      spin = -a.whirl * Math.PI * 4; // double 360° vortex
+    }
+    if (a.shock >= 0) {
+      target = POSE_SHOCK;
+      snap = 40;
+    }
+    if (a.ultRaise) {
+      target = POSE_ULT_RAISE;
+      snap = 35;
+    }
+    if (a.ultSpin >= 0) {
+      target = POSE_WHIRL;
+      snap = 70;
+      spin = -easeOutCubic(a.ultSpin) * Math.PI * 2;
     }
     if (a.dashing) target = POSE_RUN;
     this.arm.x = damp(this.arm.x, target.x, snap, dt);
@@ -533,6 +563,20 @@ export class PlayerModel {
       lx = -0.9;
       le = -1.2;
     }
+    if (a.shock >= 0) {
+      // open palm thrust that releases the cytokine burst
+      lx = -1.55;
+      ly = -0.2;
+      le = 0;
+    } else if (a.ultRaise) {
+      lx = -2.6;
+      ly = 0.3;
+      le = -0.6;
+    } else if (a.whirl >= 0 || a.ultSpin >= 0) {
+      lx = -1.2;
+      ly = -0.9;
+      le = -0.3;
+    }
     this.armL.rotation.set(damp(this.armL.rotation.x, lx, 16, dt), damp(this.armL.rotation.y, -ly, 16, dt), 0.12, 'YXZ');
     this.elbowL.rotation.x = damp(this.elbowL.rotation.x, le, 16, dt);
 
@@ -560,8 +604,8 @@ export class PlayerModel {
     this.root.updateMatrixWorld(true);
     this.bladeBase.getWorldPosition(this.vB);
     this.bladeTip.getWorldPosition(this.vT);
-    const power = a.slash >= 0.12 && a.slash <= 0.85 ? 1 : 0;
-    this.tmpCol.copy(a.stanceColor).multiplyScalar(2.2);
+    const power = (a.slash >= 0.1 && a.slash <= 0.9) || a.whirl >= 0 || a.ultSpin >= 0 ? 1 : a.ultRaise ? 0.5 : 0;
+    this.tmpCol.copy(a.stanceColor).multiplyScalar(a.ultSpin >= 0 ? 3.2 : 2.6);
     this.trail.push(this.vB, this.vT, power, this.tmpCol);
   }
 }

@@ -13,6 +13,16 @@ const JUMP_TIME = 0.45; // airtime
 const JUMP_HEIGHT = 2.1;
 const MAX_HP = 100;
 const MAX_POSTURE = 100;
+/** cos(100°): perfect deflect/guard covers a 200° frontal arc. */
+const GUARD_ARC_COS = Math.cos((100 * Math.PI) / 180);
+
+export const SHOCKWAVE_COOLDOWN = 8;
+export const WHIRL_COOLDOWN = 6;
+const WHIRL_TIME = 0.5;
+const SHOCK_POSE_TIME = 0.35;
+const SEVERANCE_SPIN_TIME = 0.5;
+
+export type SlashKind = 'slash' | 'whirl' | 'severance';
 
 export interface SlashEvent {
   x: number;
@@ -21,6 +31,13 @@ export interface SlashEvent {
   stance: number;
   combo: number;
   id: number;
+  kind: SlashKind;
+  /** overrides of the stance profile (whirlwind / severance are 360°) */
+  arc?: number;
+  range?: number;
+  mul?: number;
+  /** bypasses all AMR resistance shields */
+  trueDamage?: boolean;
 }
 
 /**
@@ -59,6 +76,16 @@ export class Player {
   private time = 0;
   private parryFlash = 0;
   private prevYaw = 0;
+  // abilities
+  shockCd = 0;
+  whirlCd = 0;
+  private whirlT = 0;
+  private whirlHits = 0;
+  private shockT = 0;
+  /** Phage Severance: 1 = raising the tri-colour blade (engine-timed), 2 = 360° release spin */
+  private ultPhase = 0;
+  private ultT = 0;
+  private readonly triCol = [new THREE.Color(STANCE_COLORS[0]), new THREE.Color(STANCE_COLORS[1]), new THREE.Color(STANCE_COLORS[2])];
   /** Seconds the player is locked in a deathblow animation. */
   lockT = 0;
 
@@ -67,6 +94,10 @@ export class Player {
   onPlunge: (x: number, z: number) => void = () => {};
   onDash: () => void = () => {};
   onJump: () => void = () => {};
+  onShockwave: (x: number, z: number) => void = () => {};
+  onWhirl: () => void = () => {};
+  /** Engine checks Bio-Resolve + Harmony; returns true if Phage Severance starts. */
+  onSeveranceRequest: () => boolean = () => false;
 
   readonly model: PlayerModel;
   private readonly shadow: THREE.Mesh;
@@ -127,6 +158,9 @@ export class Player {
   get comboIndex(): number {
     return this.comboIdx;
   }
+  get severanceActive(): boolean {
+    return this.ultPhase > 0;
+  }
 
   reset(): void {
     this.pos.set(0, 0, 6);
@@ -143,6 +177,9 @@ export class Player {
     this.slashFired = true;
     this.comboIdx = 0;
     this.parryFlash = 0;
+    this.shockCd = this.whirlCd = this.whirlT = this.shockT = 0;
+    this.ultPhase = 0;
+    this.ultT = 0;
     this.model.root.visible = true;
     this.model.trail.reset();
   }
@@ -161,6 +198,13 @@ export class Player {
     this.parryFlash = Math.max(0, this.parryFlash - dt * 4);
     if (this.hurtT > 0) this.hurtT -= dt;
     if (this.lockT > 0) this.lockT -= dt;
+    this.shockCd = Math.max(0, this.shockCd - dt);
+    this.whirlCd = Math.max(0, this.whirlCd - dt);
+    if (this.shockT > 0) this.shockT -= dt;
+    if (this.ultPhase === 2) {
+      this.ultT -= dt;
+      if (this.ultT <= 0) this.ultPhase = 0;
+    }
 
     if (this.dead) {
       this.vel.multiplyScalar(Math.exp(-dt * 6));
@@ -168,7 +212,7 @@ export class Player {
       return;
     }
 
-    const canAct = this.hurtT <= 0 && this.lockT <= 0;
+    const canAct = this.hurtT <= 0 && this.lockT <= 0 && this.ultPhase === 0;
 
     // --- camera-relative movement intent
     let fwd = 0;
@@ -188,8 +232,14 @@ export class Player {
       mz /= ml;
     }
 
-    // --- guard / deflect (Right-Click)
+    // --- guard / deflect (Right-Click): ALWAYS cancels slash wind-up / recovery instantly
     const wantGuard = canAct && input.isDown('Mouse2') && this.dashT <= 0;
+    if (wantGuard && (this.slashT > 0 || this.whirlT > 0)) {
+      this.slashT = 0;
+      this.slashFired = true;
+      this.whirlT = 0;
+      this.comboWindow = 0;
+    }
     if (wantGuard && !this.guarding) {
       // anti-mash: re-pressing quickly shrinks the perfect-deflect window
       this.deflectPenalty = this.time - this.lastGuardPress < 0.38 ? Math.min(0.7, this.deflectPenalty + 0.35) : 0;
@@ -211,6 +261,28 @@ export class Player {
       this.onDash();
     }
 
+    // --- abilities: R Cytokine Shockwave, C Phage Whirlwind, X Phage Severance
+    if (canAct && this.dashT <= 0 && !this.guarding) {
+      if (this.shockCd <= 0 && input.consume('KeyR', 0.15)) {
+        this.shockCd = SHOCKWAVE_COOLDOWN;
+        this.shockT = SHOCK_POSE_TIME;
+        this.slashT = 0;
+        this.onShockwave(this.pos.x, this.pos.z);
+      } else if (this.whirlCd <= 0 && this.airT <= 0 && input.consume('KeyC', 0.15)) {
+        this.whirlCd = WHIRL_COOLDOWN;
+        this.whirlT = WHIRL_TIME;
+        this.whirlHits = 0;
+        this.slashT = 0;
+        if (lockYaw !== null) this.yaw = lockYaw;
+        this.onWhirl();
+      } else if (input.peek('KeyX', 0.4) && this.onSeveranceRequest()) {
+        input.consume('KeyX', 1);
+        this.slashT = this.whirlT = 0;
+        this.ultPhase = 1;
+        this.vel.set(0, 0, 0);
+      }
+    }
+
     // --- jump (Space)
     if (canAct && this.airT <= 0 && this.dashT <= 0 && input.consume('Space', 0.12)) {
       this.airT = JUMP_TIME;
@@ -227,7 +299,7 @@ export class Player {
           this.airT = Math.min(this.airT, 0.16); // slam down fast
         }
         input.consume('Mouse0', 1);
-      } else if (this.dashT <= 0 && !this.guarding && (this.slashT <= 0 || this.slashT < this.slashDur * 0.3)) {
+      } else if (this.dashT <= 0 && !this.guarding && this.whirlT <= 0 && (this.slashT <= 0 || this.slashT < this.slashDur * 0.3)) {
         input.consume('Mouse0', 1);
         // attack toward the lock target, else where the camera looks
         this.yaw = lockYaw ?? camYaw;
@@ -239,6 +311,7 @@ export class Player {
     let speed = MOVE_SPEED;
     if (this.guarding) speed = GUARD_SPEED;
     if (this.slashT > 0) speed *= 0.35;
+    if (this.whirlT > 0) speed *= 0.55;
     if (!canAct) speed = 0;
     if (this.dashT > 0) {
       this.dashT -= dt;
@@ -287,9 +360,32 @@ export class Player {
       const prog = 1 - this.slashT / this.slashDur;
       if (!this.slashFired && prog >= STANCES[this.slashStance].activeAt) {
         this.slashFired = true;
-        this.onSlash({ x: this.pos.x, z: this.pos.z, yaw: this.yaw, stance: this.slashStance, combo: this.comboIdx, id: this.slashSeq });
+        this.onSlash({ x: this.pos.x, z: this.pos.z, yaw: this.yaw, stance: this.slashStance, combo: this.comboIdx, id: this.slashSeq, kind: 'slash' });
       }
       if (this.slashT <= 0) this.comboWindow = 0.45;
+    }
+
+    // --- Phage Whirlwind: two 360° cuts during the double spin
+    if (this.whirlT > 0) {
+      this.whirlT -= dt;
+      const prog = 1 - this.whirlT / WHIRL_TIME;
+      const due = prog >= 0.75 ? 2 : prog >= 0.3 ? 1 : 0;
+      while (this.whirlHits < due) {
+        this.whirlHits++;
+        this.slashSeq++;
+        this.onSlash({
+          x: this.pos.x,
+          z: this.pos.z,
+          yaw: this.yaw,
+          stance,
+          combo: this.whirlHits,
+          id: this.slashSeq,
+          kind: 'whirl',
+          arc: Math.PI * 2,
+          range: 4.4,
+          mul: 0.9,
+        });
+      }
     }
 
     // --- posture recovery (slower at low HP, paused while guarding)
@@ -338,7 +434,7 @@ export class Player {
 
     if (this.guarding) {
       const facing = (Math.sin(this.yaw) * tx + Math.cos(this.yaw) * tz) / tl;
-      if (facing > 0.1) {
+      if (facing > GUARD_ARC_COS) {
         const window = STANCES[stance].deflectWindow * (1 - this.deflectPenalty);
         if (this.time - this.guardStart <= window) {
           this.posture = Math.min(MAX_POSTURE - 1, this.posture + postureDmg * 0.12);
@@ -385,6 +481,26 @@ export class Player {
     this.hp = Math.min(MAX_HP, this.hp + amount);
   }
 
+  /** End of the slow-mo raise: unleash the 360° Triple-Helix Crescent. */
+  releaseSeverance(stance: number): void {
+    this.ultPhase = 2;
+    this.ultT = SEVERANCE_SPIN_TIME;
+    this.slashSeq++;
+    this.onSlash({
+      x: this.pos.x,
+      z: this.pos.z,
+      yaw: this.yaw,
+      stance,
+      combo: 0,
+      id: this.slashSeq,
+      kind: 'severance',
+      arc: Math.PI * 2,
+      range: 12,
+      mul: 1,
+      trueDamage: true,
+    });
+  }
+
   /** Snap next to a target for a deathblow. */
   lungeTo(x: number, z: number, standoff: number): void {
     const dx = x - this.pos.x;
@@ -412,8 +528,19 @@ export class Player {
     const fwd = speed > 0.1 ? (Math.sin(this.yaw) * this.vel.x + Math.cos(this.yaw) * this.vel.z) / speed : 0;
     const turnRate = dt > 0 ? angleDiff(this.prevYaw, this.yaw) / dt : 0;
     this.prevYaw = this.yaw;
-    this.stanceCol.setHex(STANCE_COLORS[stance]);
+    if (this.ultPhase > 0) {
+      // blade blazes through Cyan -> Amber -> Emerald
+      const h = (this.time * 6) % 3;
+      const a = Math.floor(h);
+      this.stanceCol.copy(this.triCol[a]).lerp(this.triCol[(a + 1) % 3], h - a);
+    } else {
+      this.stanceCol.setHex(STANCE_COLORS[stance]);
+    }
     m.animate({
+      whirl: this.whirlT > 0 ? 1 - this.whirlT / WHIRL_TIME : -1,
+      shock: this.shockT > 0 ? 1 - this.shockT / SHOCK_POSE_TIME : -1,
+      ultRaise: this.ultPhase === 1,
+      ultSpin: this.ultPhase === 2 ? 1 - this.ultT / SEVERANCE_SPIN_TIME : -1,
       dt,
       t: this.time,
       speed,

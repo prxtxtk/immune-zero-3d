@@ -2,6 +2,11 @@ import * as THREE from 'three';
 
 const CAP = 900;
 const RING_CAP = 10;
+const CUE_CAP = 24;
+const WALL_CAP = 8;
+const PILLAR_CAP = 16;
+/** Parry cues appear this many seconds before an attack lands. */
+export const CUE_LEAD = 0.45;
 
 /**
  * Pooled InstancedMesh particles (swap-remove, single draw call) + expanding shock rings.
@@ -31,6 +36,26 @@ export class ParticleFX {
   private readonly m4 = new THREE.Matrix4();
   private readonly col = new THREE.Color();
   private readonly tmpColor = new THREE.Color();
+
+  // shrinking gold parry-timing rings (immediate mode: rebuilt every frame)
+  private readonly cues: THREE.InstancedMesh;
+  private cueN = 0;
+  private readonly cueData = new Float32Array(CUE_CAP * 4);
+  private readonly cueQ = new THREE.Quaternion();
+  private readonly cueV = new THREE.Vector3();
+  private readonly cueS = new THREE.Vector3();
+
+  // expanding cylindrical shock walls
+  private readonly walls: THREE.Mesh[] = [];
+  private readonly wallT = new Float32Array(WALL_CAP);
+  private readonly wallDur = new Float32Array(WALL_CAP);
+  private readonly wallMax = new Float32Array(WALL_CAP);
+  private readonly wallH = new Float32Array(WALL_CAP);
+
+  // vertical light pillars
+  private readonly pillars: THREE.Mesh[] = [];
+  private readonly pillarT = new Float32Array(PILLAR_CAP);
+  private readonly pillarDur = new Float32Array(PILLAR_CAP);
 
   constructor(scene: THREE.Scene) {
     const geo = new THREE.OctahedronGeometry(1, 0);
@@ -66,6 +91,122 @@ export class ParticleFX {
       scene.add(m);
       this.rings.push(m);
     }
+
+    const add = () =>
+      new THREE.MeshBasicMaterial({
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      });
+    this.cues = new THREE.InstancedMesh(new THREE.RingGeometry(0.88, 1.0, 40), add(), CUE_CAP);
+    this.cues.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.cues.setColorAt(0, this.col.setRGB(1, 1, 1));
+    this.cues.instanceColor!.setUsage(THREE.DynamicDrawUsage);
+    this.cues.count = 0;
+    this.cues.frustumCulled = false;
+    this.cues.renderOrder = 15;
+    (this.cues.material as THREE.MeshBasicMaterial).depthTest = false;
+    scene.add(this.cues);
+
+    const wallGeo = new THREE.CylinderGeometry(1, 1, 1, 64, 1, true);
+    wallGeo.translate(0, 0.5, 0);
+    for (let i = 0; i < WALL_CAP; i++) {
+      const m = new THREE.Mesh(wallGeo, add());
+      m.visible = false;
+      scene.add(m);
+      this.walls.push(m);
+    }
+    const pillarGeo = new THREE.CylinderGeometry(0.35, 0.6, 18, 10, 1, true);
+    pillarGeo.translate(0, 9, 0);
+    for (let i = 0; i < PILLAR_CAP; i++) {
+      const m = new THREE.Mesh(pillarGeo, add());
+      m.visible = false;
+      scene.add(m);
+      this.pillars.push(m);
+    }
+  }
+
+  // ------------------------------------------------------------------ parry cues
+
+  cueBegin(): void {
+    this.cueN = 0;
+  }
+
+  /**
+   * Shrinking gold ring around an attacker's weapon. `timeToImpact` in seconds;
+   * drawn only inside the CUE_LEAD window, collapsing to a point on the CLANG.
+   */
+  cue(x: number, y: number, z: number, timeToImpact: number, size = 1, perilous = false): void {
+    if (timeToImpact > CUE_LEAD || timeToImpact < -0.03 || this.cueN >= CUE_CAP) return;
+    const k = Math.max(0, timeToImpact) / CUE_LEAD; // 1 -> 0
+    const s = (0.25 + k * 1.9) * size;
+    const o = this.cueN * 4;
+    this.cueData[o] = x;
+    this.cueData[o + 1] = y;
+    this.cueData[o + 2] = z;
+    this.cueData[o + 3] = s;
+    const glow = 0.7 + (1 - k) * 1.5; // brightens as it closes
+    if (perilous) this.col.setRGB(glow * 1.1, glow * 0.06, glow * 0.1);
+    else this.col.setRGB(glow, glow * 0.78, glow * 0.25);
+    this.cues.setColorAt(this.cueN, this.col);
+    this.cueN++;
+  }
+
+  cueEnd(camera: THREE.Camera): void {
+    // billboard every cue toward the camera
+    this.cueQ.copy(camera.quaternion);
+    for (let i = 0; i < this.cueN; i++) {
+      const o = i * 4;
+      const s = this.cueData[o + 3];
+      this.cueV.set(this.cueData[o], this.cueData[o + 1], this.cueData[o + 2]);
+      this.cueS.set(s, s, s);
+      this.m4.compose(this.cueV, this.cueQ, this.cueS);
+      this.cues.setMatrixAt(i, this.m4);
+    }
+    this.cues.count = this.cueN;
+    this.cues.instanceMatrix.needsUpdate = true;
+    if (this.cues.instanceColor) this.cues.instanceColor.needsUpdate = true;
+  }
+
+  // ------------------------------------------------------------------ shock walls & pillars
+
+  /** Expanding glowing 3D ring wall (Cytokine Shockwave / Severance). */
+  wall(x: number, z: number, color: number, maxRadius: number, duration: number, height = 1.6): void {
+    let best = 0;
+    for (let i = 0; i < WALL_CAP; i++) {
+      if (!this.walls[i].visible) {
+        best = i;
+        break;
+      }
+      if (this.wallT[i] / this.wallDur[i] > this.wallT[best] / this.wallDur[best]) best = i;
+    }
+    const m = this.walls[best];
+    m.visible = true;
+    m.position.set(x, 0, z);
+    (m.material as THREE.MeshBasicMaterial).color.setHex(color).multiplyScalar(0.75);
+    this.wallT[best] = 0;
+    this.wallDur[best] = duration;
+    this.wallMax[best] = maxRadius;
+    this.wallH[best] = height;
+  }
+
+  pillar(x: number, z: number, color: number, duration: number): void {
+    let best = 0;
+    for (let i = 0; i < PILLAR_CAP; i++) {
+      if (!this.pillars[i].visible) {
+        best = i;
+        break;
+      }
+      if (this.pillarT[i] / this.pillarDur[i] > this.pillarT[best] / this.pillarDur[best]) best = i;
+    }
+    const m = this.pillars[best];
+    m.visible = true;
+    m.position.set(x, 0, z);
+    (m.material as THREE.MeshBasicMaterial).color.setHex(color).multiplyScalar(0.6);
+    this.pillarT[best] = 0;
+    this.pillarDur[best] = duration;
   }
 
   /** Radial burst of glowing shards. `color` is boosted >1 so it blooms. */
@@ -190,6 +331,35 @@ export class ParticleFX {
       m.scale.set(rad, 1, rad);
       (m.material as THREE.MeshBasicMaterial).opacity = 1 - k;
     }
+
+    for (let w = 0; w < WALL_CAP; w++) {
+      const m = this.walls[w];
+      if (!m.visible) continue;
+      this.wallT[w] += dt;
+      const k = this.wallT[w] / this.wallDur[w];
+      if (k >= 1) {
+        m.visible = false;
+        continue;
+      }
+      const e = 1 - (1 - k) * (1 - k) * (1 - k);
+      const rad = 0.5 + e * this.wallMax[w];
+      m.scale.set(rad, this.wallH[w] * (1 - k * 0.6), rad);
+      (m.material as THREE.MeshBasicMaterial).opacity = (1 - k) * 0.55;
+    }
+
+    for (let p = 0; p < PILLAR_CAP; p++) {
+      const m = this.pillars[p];
+      if (!m.visible) continue;
+      this.pillarT[p] += dt;
+      const k = this.pillarT[p] / this.pillarDur[p];
+      if (k >= 1) {
+        m.visible = false;
+        continue;
+      }
+      const grow = Math.min(1, k * 6);
+      m.scale.set(1 - k * 0.7, grow, 1 - k * 0.7);
+      (m.material as THREE.MeshBasicMaterial).opacity = (1 - k) * 0.7;
+    }
   }
 
   private copy(from: number, to: number): void {
@@ -212,5 +382,9 @@ export class ParticleFX {
     this.alive = 0;
     this.mesh.count = 0;
     for (const r of this.rings) r.visible = false;
+    for (const w of this.walls) w.visible = false;
+    for (const p of this.pillars) p.visible = false;
+    this.cueN = 0;
+    this.cues.count = 0;
   }
 }
