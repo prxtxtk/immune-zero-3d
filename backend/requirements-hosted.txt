@@ -1,0 +1,10 @@
+# Mode A — hosted backend (Render free tier, 512 MB).
+# REST + leaderboard/AMR telemetry only. NEVER add torch, openvino, nncf, onnx or stable-baselines3 here.
+fastapi==0.168.0
+uvicorn==0.56.0
+SQLAlchemy==2.1.10
+psycopg[binary]==3.3.10
+pydantic==2.14.4
+# tests (tests/test_api.py)
+pytest==9.2.0
+httpx==0.29.0

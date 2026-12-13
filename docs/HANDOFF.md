@@ -4,6 +4,26 @@ Updated after every slice. Newest entry on top.
 
 ---
 
+## Slice 1B — Hosted-safe Backend + DB  ✅ (2026-12-13)
+
+**Verify:** `$env:LOCAL_INTEL_MODE='false'; .venv\Scripts\python.exe -m pytest tests\test_api.py -v` → **24 passed**, exit 0.
+Run server: `.venv\Scripts\python.exe -m uvicorn backend.main:app --port 8000`
+
+### What exists
+- `backend/requirements-hosted.txt` — 7 pinned packages, zero ML: fastapi 0.168.0, uvicorn 0.56.0, SQLAlchemy 2.1.10, psycopg[binary] 3.3.10, pydantic 2.14.4, pytest 9.2.0, httpx 0.29.0.
+- `backend/db.py` — SQLite at `backend/immune_zero.db` by default (gitignored, offline-capable); `DATABASE_URL` → Postgres with `postgres://`/`postgresql://` normalised to `postgresql+psycopg://`, small pool for Neon/Supabase. `configure(url)` lets tests isolate a temp DB.
+- `backend/models.py` — `RunRecord` ORM (`runs` table, indexed score, UTC `created_at`); `RunCreate` (strict: extra fields rejected, name 1–24 visible chars with whitespace/control chars cleaned, score 0–10M, duration 0–3600, peak 0–100, mode `hosted|local_intel`), `RunOut`, `HealthOut`.
+- `backend/main.py` — `GET /api/health`, `POST /api/runs` (201), `GET /api/leaderboard` (top 15, score desc, ties by earliest), `GET /api/benchmarks` (parses `docs/benchmarks.csv`, `[]` if missing; `BENCHMARKS_CSV` env override). CORS from `CORS_ORIGINS` (default Vite dev origins). `intel_swarm` is imported **only** inside `if os.getenv("LOCAL_INTEL_MODE", "false").lower() == "true":` and is expected to expose `mount(app)` + `available_engines()` (Slice 2).
+- `pytest.ini` (repo-root `pythonpath`), `tests/test_api.py` — health, run round-trip, name cleaning, 10 invalid-body cases, leaderboard ordering/limit/ties, persistence, benchmarks missing + parsed, CORS allow/deny, and hosted-safety guards (no ML packages in requirements, all pinned, < 10; clean-interpreter import loads no ML module; intel import sits inside the guard).
+- Live smoke on uvicorn (temp SQLite): health/post/leaderboard/benchmarks all correct.
+
+### Notes
+- `LOCAL_INTEL_MODE=true` will fail to import until Slice 2 adds `backend/intel_swarm.py`.
+- Starlette prints a deprecation warning about `httpx` in TestClient — harmless for now.
+- Frontend `api/client.ts` is not wired yet (Slice 3).
+
+---
+
 ## Slice 1A.3 — Combat feel, crowd control, audio, Phage Severance  ✅ (2026-12-13)
 
 **Verify:** `cd frontend; npm run build` → exit 0, zero TypeScript errors.
