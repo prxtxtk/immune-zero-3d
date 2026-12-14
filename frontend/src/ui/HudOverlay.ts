@@ -87,6 +87,7 @@ export class HudOverlay {
   private goldT = 0;
   private readonly bannerEl: HTMLElement;
   private readonly controlsEl: HTMLElement;
+  private modeBadge: 'local' | 'hosted' | 'offline' | null = null;
   private readonly bannerTitle: HTMLElement;
   private readonly bannerSub: HTMLElement;
   private bannerT = 0;
@@ -469,13 +470,15 @@ export class HudOverlay {
           <div class="hud-panel py-2"><b class="text-white">Shift into ☣</b><br/>Mikiri Counter</div>
           <div class="hud-panel py-2"><b class="text-white">Space over ☣</b><br/>Jump the Sweep</div>
         </div>
-        <button id="startBtn" class="mt-7 px-10 py-3.5 rounded-lg bg-cyan-400 text-slate-950 font-black tracking-[0.3em] hover:bg-cyan-300 hover:shadow-[0_0_30px_#22e6ff] transition cursor-pointer">BEGIN MISSION</button>
-        <div class="mt-3 text-[11px] text-slate-500">Headphones recommended · ~2.5 minutes</div>
+        <button id="startBtn" class="mt-7 px-10 py-3.5 rounded-lg bg-cyan-400 text-slate-950 font-black tracking-[0.3em] hover:bg-cyan-300 hover:shadow-[0_0_30px_#22e6ff] transition cursor-pointer">PLAY MISSION</button>
+        <div class="mt-3 text-[11px] text-slate-500">WASD move · LMB slash · RMB deflect · Shift dash · Space jump · 1/2/3 stance · Headphones recommended</div>
+        <div id="modeBadge" class="mt-4 inline-block px-3 py-1 rounded-full text-[10px] tracking-[0.25em] border border-white/15 text-slate-400">CHECKING BACKEND…</div>
       </div>`;
     this.modal.querySelector<HTMLButtonElement>('#startBtn')!.addEventListener('click', () => {
       this.modal.classList.add('hidden');
       onStart();
     });
+    if (this.modeBadge) this.setModeBadge(this.modeBadge);
   }
 
   showPause(paused: boolean, onResume: () => void): void {
@@ -488,6 +491,21 @@ export class HudOverlay {
     } else {
       this.modal.classList.add('hidden');
     }
+  }
+
+  /** Start-screen badge: which brain drives the swarm. */
+  setModeBadge(mode: 'local' | 'hosted' | 'offline'): void {
+    this.modeBadge = mode;
+    const el = this.modal.querySelector<HTMLElement>('#modeBadge');
+    if (!el) return;
+    const [text, cls] =
+      mode === 'local'
+        ? ['LOCAL INTEL MODE · OPENVINO SWARM', 'border-cyan-300/60 text-cyan-200']
+        : mode === 'hosted'
+          ? ['HOSTED MODE · IN-BROWSER SWARM AI', 'border-emerald-300/50 text-emerald-200']
+          : ['OFFLINE · IN-BROWSER SWARM AI', 'border-amber-300/50 text-amber-200'];
+    el.textContent = text;
+    el.className = `mt-4 inline-block px-3 py-1 rounded-full text-[10px] tracking-[0.25em] border ${cls}`;
   }
 
   /** Close whatever modal (start / pause) is showing. End screen lives in EndModal. */

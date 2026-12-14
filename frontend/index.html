@@ -6,9 +6,39 @@
     <meta name="description" content="Immune Zero 3D — a T-Cell duel against evolving superbugs. Antimicrobial resistance, playable." />
     <title>Immune Zero 3D</title>
   </head>
-  <body class="bg-[#060914] text-slate-100 overflow-hidden select-none">
+  <body class="bg-[#060914] text-slate-100 overflow-hidden select-none" style="background: #060914; margin: 0">
     <div id="stage" class="fixed inset-0"></div>
     <div id="hud" class="fixed inset-0 pointer-events-none"></div>
+    <!-- Boot card: plain HTML + inline styles so a title is on screen before (or without) the JS bundle.
+         main.ts removes it once the game has mounted, or swaps it for an error card. -->
+    <div
+      id="boot"
+      style="position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 60;
+             font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; color: #e2e8f0; background: #060914"
+    >
+      <div style="text-align: center; max-width: 520px; padding: 32px">
+        <div style="font-size: 11px; letter-spacing: 0.5em; color: rgba(103, 232, 249, 0.8)">INTEL GAME FOR GOOD · HUMANITY XP</div>
+        <div style="margin-top: 12px; font-size: 52px; font-weight: 900; color: #fff; text-shadow: 0 0 24px #22e6ff">
+          IMMUNE <span style="color: #67e8f9">ZERO</span> 3D
+        </div>
+        <div id="bootStatus" style="margin-top: 22px; font-size: 12px; letter-spacing: 0.3em; color: #94a3b8">LOADING ARENA…</div>
+      </div>
+    </div>
+    <noscript>
+      <div style="position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 70; background: #060914; color: #e2e8f0; font-family: system-ui, sans-serif">
+        Immune Zero 3D needs JavaScript enabled to run.
+      </div>
+    </noscript>
+    <script>
+      // if the game bundle never mounts (network / blocked script), say so instead of loading forever
+      setTimeout(function () {
+        var s = document.getElementById('bootStatus');
+        if (s && document.getElementById('boot')) {
+          s.style.color = '#fda4af';
+          s.textContent = 'STILL LOADING… CHECK YOUR CONNECTION, THEN RELOAD';
+        }
+      }, 15000);
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

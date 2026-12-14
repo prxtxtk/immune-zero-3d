@@ -49,7 +49,35 @@ const envWs = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
 /** ws(s)://<api host>/ws/swarm unless VITE_WS_URL overrides it. */
 export const WS_URL = envWs && envWs.length > 0 ? envWs : `${API_BASE.replace(/^http/, 'ws')}/ws/swarm`;
 
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** True when this page is served from the local dev machine (Mode B lives here). */
+export function isLocalPage(): boolean {
+  return LOCAL_HOSTS.has(window.location.hostname);
+}
+
+/**
+ * The swarm WebSocket URL this page may open, or null. An https page never opens a plain
+ * `ws://` socket (mixed content); plain `ws://` is only used from a local http page.
+ * An explicitly configured `wss://` URL is always allowed.
+ */
+export function safeWsUrl(url: string = WS_URL): string | null {
+  try {
+    const u = new URL(url);
+    if (u.protocol === 'wss:') return url;
+    if (u.protocol !== 'ws:') return null;
+    if (window.location.protocol === 'https:') return null;
+    return isLocalPage() || LOCAL_HOSTS.has(u.hostname) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 2500): Promise<T> {
+  // an https page can't reach a plain-http API (mixed content): fail fast and quietly instead
+  if (window.location.protocol === 'https:' && API_BASE.startsWith('http:') && !isLocalPage()) {
+    throw new Error('mixed content: http API from an https page');
+  }
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -79,7 +107,8 @@ export async function getHealth(): Promise<Health | null> {
 
 export async function getLeaderboard(): Promise<RunRow[] | null> {
   try {
-    return await request<RunRow[]>('/api/leaderboard');
+    // generous: a free-tier Render instance may be waking from sleep
+    return await request<RunRow[]>('/api/leaderboard', {}, 15000);
   } catch {
     return null;
   }
@@ -94,9 +123,13 @@ export async function getBenchmarks(): Promise<BenchmarkRow[] | null> {
 }
 
 export function postRun(run: RunSubmit): Promise<RunRow> {
-  return request<RunRow>('/api/runs', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(run),
-  });
+  return request<RunRow>(
+    '/api/runs',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(run),
+    },
+    15000,
+  );
 }

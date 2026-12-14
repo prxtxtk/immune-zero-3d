@@ -3,7 +3,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { getBenchmarks, getHealth, WS_URL, type ServerMode } from '../api/client';
+import { getBenchmarks, getHealth, safeWsUrl, WS_URL, type ServerMode } from '../api/client';
 import { IntelWebSocketSwarmProvider } from '../ai/IntelWebSocketSwarmProvider';
 import { LocalHeuristicSwarmProvider } from '../ai/LocalHeuristicSwarmProvider';
 import type { SwarmProvider } from '../ai/SwarmProvider';
@@ -112,6 +112,35 @@ const BLOOM_RADIUS = 0.35;
 const BLOOM_THRESHOLD = 0.72;
 /** Wave-2 mini-boss enters this many seconds into the wave. */
 const VANGUARD_AT = 10;
+/** Thrown when no WebGL context can be created at all; main.ts turns it into an on-screen card. */
+export class WebGLUnavailableError extends Error {
+  constructor(readonly cause?: unknown) {
+    super('WebGL is unavailable in this browser');
+    this.name = 'WebGLUnavailableError';
+  }
+}
+
+/**
+ * Create the renderer defensively: first the preferred settings, then a conservative retry
+ * (no AA, default power preference, accept slow/software GPUs). Throws WebGLUnavailableError.
+ */
+function createRenderer(): THREE.WebGLRenderer {
+  const attempts: THREE.WebGLRendererParameters[] = [
+    { antialias: false, powerPreference: 'high-performance' },
+    { antialias: false, powerPreference: 'default', failIfMajorPerformanceCaveat: false },
+  ];
+  let last: unknown;
+  for (const opts of attempts) {
+    try {
+      return new THREE.WebGLRenderer(opts);
+    } catch (e) {
+      last = e;
+      console.warn('[immune-zero] WebGLRenderer init failed with', opts, e);
+    }
+  }
+  throw new WebGLUnavailableError(last);
+}
+
 /** Swarmers allowed to swing at once during the mission (the stress test uses 3). */
 const MISSION_ATTACKERS = 2;
 
@@ -120,8 +149,9 @@ export class GameEngine implements CombatHost {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
-  private readonly composer: EffectComposer;
-  private readonly bloom: UnrealBloomPass;
+  /** null = post-processing unavailable on this GPU: frames render directly */
+  private composer: EffectComposer | null = null;
+  private bloom: UnrealBloomPass | null = null;
   readonly input: Input;
   readonly audio = new AudioSynth();
   readonly fx: ParticleFX;
@@ -160,6 +190,8 @@ export class GameEngine implements CombatHost {
   private slowMoT = 0;
   private sevChargeT = 0;
   private sevZoom = 0;
+  private lastFrameError = -1e9;
+  private probeDelay = 4000;
   /** smoothed tall-boss framing factor (0 = normal rig) */
   private camTall = 0;
   private bloomDuck = 0;
@@ -188,7 +220,12 @@ export class GameEngine implements CombatHost {
   private readonly slashOut: SlashResult = { hits: 0, resisted: 0, effective: 0, unresisted: 0 };
 
   constructor(stage: HTMLElement, hudRoot: HTMLElement) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+    this.renderer = createRenderer();
+    this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
+      // let the browser restore the context instead of killing the page
+      e.preventDefault();
+      console.warn('[immune-zero] WebGL context lost; waiting for restore');
+    });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -213,12 +250,21 @@ export class GameEngine implements CombatHost {
     this.lockMarker.visible = false;
     this.scene.add(this.lockMarker);
 
-    this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    // half-resolution bloom so the Intel iGPU can run WebGL + OpenVINO side by side
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth / 2, window.innerHeight / 2), BLOOM_STRENGTH, BLOOM_RADIUS, BLOOM_THRESHOLD);
-    this.composer.addPass(this.bloom);
-    this.composer.addPass(new OutputPass());
+    // half-resolution bloom so the Intel iGPU can run WebGL + OpenVINO side by side;
+    // restricted GPUs (no float render targets etc.) fall back to direct rendering
+    try {
+      const composer = new EffectComposer(this.renderer);
+      composer.addPass(new RenderPass(this.scene, this.camera));
+      const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth / 2, window.innerHeight / 2), BLOOM_STRENGTH, BLOOM_RADIUS, BLOOM_THRESHOLD);
+      composer.addPass(bloom);
+      composer.addPass(new OutputPass());
+      this.composer = composer;
+      this.bloom = bloom;
+    } catch (e) {
+      console.warn('[immune-zero] bloom post-processing unavailable; rendering directly', e);
+      this.composer = null;
+      this.bloom = null;
+    }
     this.resize();
 
     this.input = new Input(this.renderer.domElement);
@@ -310,12 +356,24 @@ export class GameEngine implements CombatHost {
       if (document.hidden && this.state === 'playing') this.togglePause();
     });
 
+    // the dock stays hidden behind the title screen until the mission starts (start() reveals it)
+    this.dashboard.setSuppressed(true);
     this.hud.showStart(() => {
       this.start();
       this.input.requestLock();
     });
     this.lastNow = performance.now();
-    this.renderer.setAnimationLoop((now) => this.frame(now));
+    this.renderer.setAnimationLoop((now) => {
+      // an exception would stop three's rAF chain for good: log it (throttled) and keep running
+      try {
+        this.frame(now);
+      } catch (e) {
+        if (now - this.lastFrameError > 2000) {
+          this.lastFrameError = now;
+          console.error('[immune-zero] frame error (loop kept alive)', e);
+        }
+      }
+    });
   }
 
   // ------------------------------------------------------------------ CombatHost
@@ -432,6 +490,7 @@ export class GameEngine implements CombatHost {
   start(): void {
     this.audio.init();
     this.hud.hideModal(); // never leave the start menu over a running mission
+    this.dashboard.setSuppressed(false);
     this.resetMission();
     this.state = 'playing';
   }
@@ -511,22 +570,38 @@ export class GameEngine implements CombatHost {
 
   /** Probe the backend: local_intel -> OpenVINO WebSocket brain; otherwise stay on the browser heuristic. */
   private async connectBackend(): Promise<void> {
-    const health = await getHealth();
-    if (health?.mode === 'local_intel' && health.engines.length > 0) {
-      this.serverMode = 'local_intel';
-      this.intelEngines = health.engines;
-      const def = health.engines.includes('openvino_cpu_int8') ? 'openvino_cpu_int8' : health.engines[0];
-      this.intel = new IntelWebSocketSwarmProvider(WS_URL, def);
-      this.provider = this.intel;
-      this.swarm.provider = this.intel;
-      this.dashboard.setMode('local', health.engines);
-      const bench = await getBenchmarks();
-      if (bench) this.dashboard.setBenchmarks(bench);
-    } else {
+    // never throws: any failure leaves the game on the in-browser heuristic swarm
+    try {
+      const health = await getHealth();
+      const wsUrl = safeWsUrl(WS_URL);
+      if (health?.mode === 'local_intel' && health.engines.length > 0 && wsUrl) {
+        this.serverMode = 'local_intel';
+        this.intelEngines = health.engines;
+        const def = health.engines.includes('openvino_cpu_int8') ? 'openvino_cpu_int8' : health.engines[0];
+        this.intel = new IntelWebSocketSwarmProvider(wsUrl, def);
+        this.provider = this.intel;
+        this.swarm.provider = this.intel;
+        this.dashboard.setMode('local', health.engines);
+        this.hud.setModeBadge('local');
+        const bench = await getBenchmarks();
+        if (bench) this.dashboard.setBenchmarks(bench);
+      } else {
+        this.serverMode = 'hosted';
+        this.dashboard.setMode('hosted', []);
+        this.hud.setModeBadge(health ? 'hosted' : 'offline');
+        // backend unreachable (not merely hosted): keep probing so starting it later upgrades live,
+        // backing off 4 s → 30 s so an absent backend doesn't spam the network log
+        if (health === null) {
+          window.setTimeout(() => void this.connectBackend(), this.probeDelay);
+          this.probeDelay = Math.min(30000, this.probeDelay * 1.6);
+        } else {
+          this.probeDelay = 4000;
+        }
+      }
+    } catch (e) {
+      console.warn('[immune-zero] backend probe failed; staying on the browser heuristic swarm', e);
       this.serverMode = 'hosted';
-      this.dashboard.setMode('hosted', []);
-      // backend unreachable (not merely hosted): keep probing so starting it later upgrades live
-      if (health === null) window.setTimeout(() => void this.connectBackend(), 4000);
+      this.hud.setModeBadge('offline');
     }
   }
 
@@ -536,9 +611,11 @@ export class GameEngine implements CombatHost {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
-    this.composer.setSize(w, h);
-    const pr = this.renderer.getPixelRatio();
-    this.bloom.setSize(Math.round((w * pr) / 2), Math.round((h * pr) / 2));
+    if (this.composer && this.bloom) {
+      this.composer.setSize(w, h);
+      const pr = this.renderer.getPixelRatio();
+      this.bloom.setSize(Math.round((w * pr) / 2), Math.round((h * pr) / 2));
+    }
   }
 
   // ------------------------------------------------------------------ frame
@@ -603,7 +680,22 @@ export class GameEngine implements CombatHost {
       realDt,
     );
     this.dashboard.update({ fps: this.fps, provider: this.intel, stressN: this.stressN, agents: this.swarm.alive }, realDt);
-    this.composer.render(realDt);
+    this.renderFrame(realDt);
+  }
+
+  /** Bloom composer when available; if it fails at runtime, drop to plain rendering for good. */
+  private renderFrame(dt: number): void {
+    if (this.composer) {
+      try {
+        this.composer.render(dt);
+        return;
+      } catch (e) {
+        console.warn('[immune-zero] post-processing failed; falling back to direct rendering', e);
+        this.composer = null;
+        this.bloom = null;
+      }
+    }
+    this.renderer.render(this.scene, this.camera);
   }
 
   private simulate(realDt: number): void {
@@ -1067,7 +1159,7 @@ export class GameEngine implements CombatHost {
     this.sevZoom *= Math.exp(-dt * (this.sevChargeT > 0 ? 0.5 : 3));
     // bloom duck: big AoE moments briefly lower bloom so stacked additive FX never white out
     this.bloomDuck *= Math.exp(-dt * 1.6);
-    this.bloom.strength = BLOOM_STRENGTH * (1 - 0.6 * this.bloomDuck);
+    if (this.bloom) this.bloom.strength = BLOOM_STRENGTH * (1 - 0.6 * this.bloomDuck);
     this.recoil *= Math.exp(-dt * 9);
     const fov = CAM_FOV + (CAM_FOV_PUNCH - CAM_FOV) * this.fovKick + zoomK * 4;
     if (Math.abs(fov - this.camera.fov) > 0.01) {

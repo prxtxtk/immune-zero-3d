@@ -60,6 +60,7 @@ export class IntelDashboard {
   private lastHistLen = -1;
   private lastSampleKey = '';
   private visible = true;
+  private suppressed = false;
   private throttle = 0;
   /** Notified when Tab shows/hides the dock (the HUD hides its controls card under it). */
   onVisibility: (visible: boolean) => void = () => {};
@@ -132,9 +133,23 @@ export class IntelDashboard {
 
   toggle(): void {
     this.visible = !this.visible;
-    this.root.style.opacity = this.visible ? '1' : '0';
-    this.root.style.pointerEvents = this.visible ? 'auto' : 'none';
+    this.applyVisibility();
     this.onVisibility(this.visible);
+  }
+
+  /**
+   * Keep the dock off the title screen: it sits in a higher layer than the HUD and would cover
+   * the PLAY MISSION button on narrow windows. Independent of the Tab toggle.
+   */
+  setSuppressed(s: boolean): void {
+    this.suppressed = s;
+    this.applyVisibility();
+  }
+
+  private applyVisibility(): void {
+    const show = this.visible && !this.suppressed;
+    this.root.style.opacity = show ? '1' : '0';
+    this.root.style.pointerEvents = show ? 'auto' : 'none';
   }
 
   setMode(mode: DashMode, engines: string[]): void {
