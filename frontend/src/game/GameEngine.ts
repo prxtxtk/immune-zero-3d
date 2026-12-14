@@ -275,7 +275,8 @@ export class GameEngine implements CombatHost {
       e.preventDefault();
       console.warn('[immune-zero] WebGL context lost; waiting for restore');
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    // 1:1 pixels: on high-DPI / scaled displays this renders fewer pixels (softer, but 100+ FPS fullscreen)
+    this.renderer.setPixelRatio(1);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.1;
