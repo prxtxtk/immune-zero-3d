@@ -21,7 +21,34 @@ In game: **Tab** opens the Intel dashboard, **B** switches the inference engine 
 
 ## The problem
 
-Bacterial antimicrobial resistance was **directly responsible for an estimated 1.27 million deaths in 2019** (GRAM study, *The Lancet*, 2022). It is driven by the same thing this game punishes: over-using one drug until the bugs adapt to it. Immune Zero 3D turns *antibiotic stewardship* into a combat mechanic you feel in your hands. The end screen gives you a clinical breakdown of your own "prescribing".
+Bacterial antimicrobial resistance (AMR) was **directly responsible for an estimated 1.27 million deaths in 2019, and associated with 4.95 million** ([GRAM study, *The Lancet*, 2022](https://pubmed.ncbi.nlm.nih.gov/35065702/)). The WHO counts AMR among the [top global public health threats](https://www.who.int/news-room/fact-sheets/detail/antimicrobial-resistance), and a [2024 GRAM forecast in *The Lancet*](https://www.healthdata.org/node/12106) projects **more than 39 million deaths directly caused by AMR between 2025 and 2050** if nothing changes.
+
+AMR is driven by the same thing this game punishes: over-using one drug until the bugs adapt to it. Immune Zero 3D turns *antibiotic stewardship* into a combat mechanic you feel in your hands, and the end screen gives you a clinical breakdown of your own "prescribing".
+
+## Why it matters: AMR in the game
+
+Every core mechanic maps to a real piece of how resistance emerges and how clinicians slow it:
+
+| In the game | In real medicine |
+|---|---|
+| Three Phage-Blade **stances** (Cyan Broad-Spectrum, Amber Phage-Breaker, Emerald CRISPR-Tempo) | Different **antibiotic classes**, or treatment approaches (broad-spectrum drugs, phage therapy, CRISPR-based antimicrobials) |
+| Each hit with a stance raises its **resistance meter** (+2.8% per hit) | **Selection pressure:** every exposure to a drug favours the bacteria that survive it |
+| Stances you aren't using **decay** (−3.5% per second) | Resistance often fades when a drug is withdrawn, because resistant strains carry a fitness cost |
+| Above **60%**, pathogens grow a matching glowing shield and that stance does only **30%** of its posture damage (**"RESISTED"**) | A **resistant strain takes over** and the drug stops working |
+| **Rotating stances** keeps every meter low and posture pressure high | **Antibiotic cycling and combination therapy**: not leaning on a single drug |
+| Mutations switch on from Wave 2 | Resistance appears after the first rounds of treatment, not before |
+| The **MRSA-Omega Colossus** boss | **MRSA** (methicillin-resistant *Staphylococcus aureus*). *S. aureus* is one of the six pathogens behind most AMR deaths |
+| The boss's **Chromatic AMR Shield** re-tunes to your most-used stance every 15 s | Bacteria **adapt to whatever you use most** |
+
+**The end screen is a clinical review of your run.** It charts each stance's share of hits and peak resistance, then gives a verdict:
+- **A stance crossed 60%:** over-use selected for resistant pathogens, "the same pressure that turned methicillin-sensitive staph into MRSA".
+- **Fewer than 15 hits:** too short to judge, "like a course of antibiotics stopped on day one".
+- **One stance carried over 60% of your hits:** leaning on one "drug" is how resistance starts.
+- **Only praised when earned:** at least 15 hits, at least 3 stance switches, and no stance over 60% gets "That is antimicrobial stewardship."
+
+Below the verdict it shows the real 2019 death toll and the takeaway: *use the right drug, only when needed, and finish the course.*
+
+**Why a game:** a statistic about resistance is easy to read past. Here you feel it happen: your favourite move stops working in front of you, and the only way through is to play like a good prescriber. The message is taught by the mechanics themselves, not by a text box.
 
 ## What's in the game
 
