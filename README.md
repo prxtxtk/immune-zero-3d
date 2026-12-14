@@ -188,4 +188,6 @@ Third-party components (all used unmodified, via package managers):
 | psycopg 3 | LGPL-3.0 (dynamically linked library) |
 | pytest, HTTPX | MIT / BSD-3-Clause |
 
-No third-party art, models or audio are included: all geometry, shaders and sounds are generated procedurally in code. The project's own license has not been chosen yet. Add a `LICENSE` file before any public release.
+No third-party art, models or audio are included: all geometry, shaders and sounds are generated procedurally in code.
+
+Immune Zero 3D itself is released under the **MIT License**; see [`LICENSE`](LICENSE).
