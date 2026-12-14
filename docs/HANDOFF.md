@@ -54,6 +54,23 @@ $env:LOCAL_INTEL_MODE='true';  .venv\Scripts\python.exe -m pytest tests\test_ws_
 
 ---
 
+## hotfix(boot) — no blank screen, ever  ✅ (2026-12-14, `d699328`)
+
+**Report:** on the live site `#stage` / `#hud` were empty (blank dark screen). **Not reproducible** in the built-in browser (it mounted fine there), but the code had one unguarded crash vector that matches the symptom exactly: `new THREE.WebGLRenderer()` was the first line of the `GameEngine` constructor, and `main.ts` had no `try`. On any machine where WebGL can't start (hardware acceleration off, blocklisted GPU or driver), it threw before anything mounted.
+- `GameEngine.createRenderer()`: preferred settings, then a conservative retry (`powerPreference: 'default'`, `failIfMajorPerformanceCaveat: false`), then `WebGLUnavailableError`. `webglcontextlost` → `preventDefault`.
+- Bloom (`EffectComposer` + `UnrealBloomPass`) is optional: init failure, or a runtime failure in `renderFrame`, drops to `renderer.render(scene, camera)` permanently.
+- Animation loop guarded (a throw would otherwise stop three's rAF chain for good); errors are logged, throttled to one per 2 s.
+- `main.ts`: `try/catch` around the engine, `error` / `unhandledrejection` handlers before boot, and a self-contained error card (inline styles) in `#hud` with a specific WebGL card (how to enable hardware acceleration) plus a Reload button.
+- `index.html`: inline-styled boot title shown before the bundle parses, a 15 s "still loading" fallback, and `<noscript>`.
+- `api/client.ts`: `safeWsUrl()` (an https page never opens `ws://`, `wss://` is always allowed, `ws://` only from local http pages), fast-fail for http API calls from https pages, 15 s timeouts for leaderboard and runs (Render cold start). `connectBackend` never throws; probe backoff 4 → 30 s.
+- Title: **PLAY MISSION**, a one-line controls strip, and a badge (LOCAL INTEL / HOSTED / OFFLINE).
+- **Found while verifying:** the Intel Dashboard dock (`z-40` on `body`) covered the PLAY button on narrow windows, because `#hud` is `position: fixed` and so has its own stacking layer. `IntelDashboard.setSuppressed()` hides the dock on the title screen only; it returns on `start()` and stays usable on the pause screen.
+
+**Verified:** `npm run build` exit 0. `vite preview` :4173 with no backend: stage 1 / hud 15 / 2 canvases, boot card removed, badge OFFLINE, a real click on PLAY MISSION starts the mission (dock reappears, 143 FPS), console has no JS errors (only the browser's own `ERR_CONNECTION_REFUSED` network line for the absent :8000 API; it can't be suppressed from JS). Re-running the production bundle with `getContext('webgl*')` forced to `null` → "WebGL is unavailable" card, no blank screen. **Live after the Vercel redeploy:** bundle `index-sWnlKiV8.js`, stage 1 / hud 15 / 2 canvases, badge HOSTED, **0 console messages**.
+**Not verified:** the bloom-failure fallback path (no way to force it on this GPU), and audio unlock by ear.
+
+---
+
 ## Slice 4 — Deployment config + README  ✅ (2026-12-14)
 
 ### Files
