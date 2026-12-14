@@ -45,5 +45,9 @@
 
 ---
 
-## Fix log (`polish-critique`)
-See `docs/HANDOFF.md` → *polish-critique* for what was changed and how each fix was verified.
+## Fix log
+- **`polish-critique`:** top 5 above. See `docs/HANDOFF.md` → *polish-critique*.
+- **`polish-critique-2`:** the three remaining flaws:
+  - **Perilous timing variety** (`Boss.ts`): 35% of perilous wind-ups are *held* (0.85 s instead of 0.55 s, labelled "(HELD)"). The Vanguard (any time) and the Phase-2 Colossus can cancel a combo after the 2nd blow into a **"☣ MIX-UP THRUST"** (0.62 s). The glyph, sting and red line are unchanged, and the thrust still locks 0.15 s before release.
+  - **Near-lens fade** (`types.ts` `glowMaterial` `nearFade`, used by the swarm `InstancedMesh`es): pathogen fragments within 2.2–5 u of the camera are screen-door dithered out. The mesh stays opaque and depth-writing, so there's no sorting cost.
+  - **Honest end-modal verdict** (`ui/EndModal.ts`): needs ≥ 15 landed hits for any stewardship praise, and calls out one-stance reliance (> 85% of hits) even when that stance stayed under 60%.

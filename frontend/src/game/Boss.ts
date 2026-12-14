@@ -12,6 +12,12 @@ const SHOCK_RADIUS = 10;
 const LEAP_TIME = 0.75;
 /** Chromatic AMR Shield re-tune period (Colossus Phase 2). */
 const CHROMA_PERIOD = 15;
+/** Perilous wind-up timings: standard, held (delayed) and the chance of a held one. */
+const PERIL_BASE = 0.55;
+const PERIL_HOLD = 0.85;
+const PERIL_HOLD_CHANCE = 0.35;
+/** Combo -> perilous thrust mix-up: wind-up after the feint cancel. */
+const FEINT_WINDUP = 0.62;
 
 export interface BossDef {
   key: 'vanguard' | 'colossus';
@@ -159,6 +165,8 @@ export class Boss {
   private stride = 0;
   /** current combo is a Lightning Step blink-slash (bigger deflect reward) */
   private blinkSlash = false;
+  /** duration of the current perilous wind-up (varies: standard / held / feint) */
+  private perilDur = PERIL_BASE;
   /** greatsword stuck in the floor after a Leaping Slam (recover pose) */
   private buried = false;
   private kunaiLeft = 0;
@@ -898,7 +906,13 @@ export class Boss {
           }
         }
         if (this.state === 'combo_strike' && this.timer <= 0) {
-          if (this.comboLeft > 0) {
+          // Mix-up feint (Genichiro-style): after the 2nd blow the Vanguard (any time) or the
+          // Phase-2 Colossus may cancel the rest of the string into a perilous thrust.
+          const canFeint = !this.blinkSlash && this.comboIdx >= 1 && this.comboLeft > 0 && (def.hasBlink || this.phase === 2);
+          if (canFeint && Math.random() < (def.hasBlink ? 0.25 : 0.22)) {
+            this.comboLeft = 0;
+            this.startPerilous('thrust_windup', host, FEINT_WINDUP, '☣ MIX-UP THRUST — MIKIRI!');
+          } else if (this.comboLeft > 0) {
             this.comboLeft--;
             this.comboIdx++;
             this.state = 'combo_windup';
@@ -1182,11 +1196,20 @@ export class Boss {
     this.audio.windup();
   }
 
-  private startPerilous(s: 'thrust_windup' | 'sweep_windup', host: CombatHost): void {
+  /**
+   * Perilous wind-up. Timing is no longer a fixed 0.55 s metronome: ~35% are HELD (0.85 s) so
+   * mashing Shift/Space early gets punished. Every variant keeps the full ☣ glyph + sting +
+   * red line, and the thrust direction still locks 0.15 s before release, so it is always reactable.
+   */
+  private startPerilous(s: 'thrust_windup' | 'sweep_windup', host: CombatHost, dur?: number, label?: string): void {
     this.state = s;
-    this.timer = 0.55;
+    this.perilDur = dur ?? (Math.random() < PERIL_HOLD_CHANCE ? PERIL_HOLD : PERIL_BASE);
+    this.timer = this.perilDur;
     this.audio.perilous();
-    host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, s === 'thrust_windup' ? (this.def.hasBlink ? '☣ PIERCING THRUST — MIKIRI!' : '☣ PERILOUS THRUST — MIKIRI!') : '☣ PERILOUS SWEEP — JUMP!', '#ff2a4a', 18);
+    const held = this.perilDur >= PERIL_HOLD ? ' (HELD)' : '';
+    const text =
+      label ?? (s === 'thrust_windup' ? (this.def.hasBlink ? '☣ PIERCING THRUST — MIKIRI!' : '☣ PERILOUS THRUST — MIKIRI!') : '☣ PERILOUS SWEEP — JUMP!');
+    host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, text + held, '#ff2a4a', 18);
     if (s === 'sweep_windup') {
       this.sweepRing.visible = true;
       this.sweepR = 0;
@@ -1600,7 +1623,7 @@ export class Boss {
     }
     if (this.state === 'sweep_windup') {
       this.sweepRing.position.set(this.pos.x, 0.12, this.pos.z);
-      const k = 1 - Math.max(0, this.timer) / 0.55;
+      const k = 1 - Math.max(0, this.timer) / this.perilDur;
       this.sweepRing.scale.setScalar(SWEEP_RADIUS * (0.15 + 0.1 * k));
       this.sweepMat.opacity = 0.35 + 0.35 * Math.sin(t * 30);
     } else if (this.state === 'sweep') {

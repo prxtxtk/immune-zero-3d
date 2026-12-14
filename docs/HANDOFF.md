@@ -7,8 +7,8 @@ Updated after every slice. Newest entry on top.
 ## ▶ CURRENT STATUS (2026-12-14)
 
 ### 1. Latest commit & completed slices
-- **HEAD:** tag **`polish-critique`** (branch `main`, local only — no remote configured).
-- Done: `slice-0` → `slice-1a` → `slice-1a2` → `slice-1a3` → `slice-1b` → `slice-1c` → `slice-2` → `slice-3` → `85f6ac6` (dashboard hint fix) → `polish-1` → `polish-bosses` → `polish-critique`.
+- **HEAD:** tag **`polish-critique-2`** (branch `main`, local only — no remote configured).
+- Done: `slice-0` → `slice-1a` → `slice-1a2` → `slice-1a3` → `slice-1b` → `slice-1c` → `slice-2` → `slice-3` → `85f6ac6` (dashboard hint fix) → `polish-1` → `polish-bosses` → `polish-critique` → `polish-critique-2`.
 - **Pending: Slice 4** — `frontend/vercel.json`, `render.yaml`, `README.md` (Mermaid diagram + table from `docs/benchmarks.csv`), clean hosted start + fresh-clone smoke check.
 
 ### 2. Files modified in the latest work (`polish-1`)
@@ -49,6 +49,18 @@ $env:LOCAL_INTEL_MODE='true';  .venv\Scripts\python.exe -m pytest tests\test_ws_
 .venv\Scripts\python.exe -m ml.export_openvino
 .venv\Scripts\python.exe -m ml.benchmark
 ```
+
+---
+
+## polish-critique-2 — remaining critique flaws  ✅ (2026-12-14)
+
+**Verify:** `npm --prefix frontend run build` → exit 0. Frontend-only.
+- `Boss.ts`: perilous wind-ups vary (`PERIL_BASE 0.55` / `PERIL_HOLD 0.85` at 35%, "(HELD)" label; the sweep ring animates over `perilDur`). Combo → **mix-up thrust** feint (`FEINT_WINDUP 0.62`) after the 2nd blow: Vanguard 25%, Colossus Phase 2 22%.
+- `types.ts` `glowMaterial(glow, opts, nearFade?)`: interleaved-gradient-noise dither discard by camera distance. Swarm meshes use `[2.2, 5.0]`.
+- `ui/EndModal.ts`: `MIN_VERDICT_HITS = 15`. If one stance has > 85% of hits it gets a warning instead of stewardship praise.
+
+**Verified live (pane visible, 1280×720):** Colossus Phase 2 over 20 s → 5 perilous attacks: 3 standard, 1 held, 1 mix-up feint. 2 `glow-fade` shader programs compiled, no shader or console errors (only the backend-offline probes). Pinned swarmers at 3–4 u from the camera render see-through, one at 7 u is solid. The end modal returns the right text for all 4 cases (3 hits / 93% one stance / balanced / 78% resisted). 128-agent stress test: 128 alive, 86 FPS.
+**Not verified:** how held perilous attacks and feints feel by hand. The dither pattern was only seen in compressed screenshots.
 
 ---
 

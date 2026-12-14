@@ -19,6 +19,8 @@ export interface EndStats {
 }
 
 const NAME_KEY = 'immune-zero-3d:name';
+/** Below this many landed hits the run is too short to judge stewardship. */
+const MIN_VERDICT_HITS = 15;
 
 function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -51,13 +53,20 @@ export class EndModal {
   show(r: EndStats, onRetry: () => void): void {
     const title = r.victory ? 'INFECTION CLEARED' : 'HOST OVERWHELMED';
     const color = r.victory ? '#2bff88' : '#ff2a4a';
-    const totalHits = r.hitsPerStance.reduce((a, b) => a + b, 0) || 1;
+    const rawHits = r.hitsPerStance.reduce((a, b) => a + b, 0);
+    const totalHits = rawHits || 1;
     const worst = r.peakPerStance.indexOf(Math.max(...r.peakPerStance));
     const resisted = r.peakPerStance.filter((p) => p >= RESIST_THRESHOLD).length;
+    const topShare = Math.max(...r.hitsPerStance) / totalHits;
+    // only praise stewardship that was actually practised: enough strikes, and more than one "drug"
     const verdict =
-      resisted === 0
-        ? `You never let a stance cross ${RESIST_THRESHOLD}% — rotating "antibiotics" kept the swarm susceptible. That is antimicrobial stewardship.`
-        : `${STANCES[worst].short} (${STANCES[worst].name}) peaked at ${r.peakPerStance[worst].toFixed(0)}%: over-use selected for resistant pathogens, the same pressure that turned methicillin-sensitive staph into MRSA.`;
+      resisted > 0
+        ? `${STANCES[worst].short} (${STANCES[worst].name}) peaked at ${r.peakPerStance[worst].toFixed(0)}%: over-use selected for resistant pathogens, the same pressure that turned methicillin-sensitive staph into MRSA.`
+        : rawHits < MIN_VERDICT_HITS
+          ? `Too few strikes (${rawHits}) for a clinical verdict — like a course of antibiotics stopped on day one. Land ${MIN_VERDICT_HITS}+ hits and rotate stances to see how resistance responds.`
+          : topShare > 0.85
+            ? `${STANCES[r.hitsPerStance.indexOf(Math.max(...r.hitsPerStance))].short} carried ${(topShare * 100).toFixed(0)}% of your hits. It stayed under ${RESIST_THRESHOLD}% this time, but leaning on one "drug" is exactly how resistance starts in a longer infection.`
+            : `You never let a stance cross ${RESIST_THRESHOLD}% — rotating "antibiotics" kept the swarm susceptible. That is antimicrobial stewardship.`;
     const row = (k: string, v: string) =>
       `<div class="flex justify-between py-1 border-b border-white/5"><span class="text-slate-400">${k}</span><span class="text-white font-semibold tabular-nums">${v}</span></div>`;
     const stanceBars = [0, 1, 2]

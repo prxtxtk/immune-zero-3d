@@ -57,16 +57,38 @@ export function angleDiff(a: number, b: number): number {
  * MeshStandardMaterial whose emissive follows its (instance) diffuse color,
  * so InstancedMesh per-instance colors glow through the bloom pass.
  */
-export function glowMaterial(glow: number, opts: THREE.MeshStandardMaterialParameters = {}): THREE.MeshStandardMaterial {
+/**
+ * @param nearFade optional [near, far] camera distances: fragments closer than `far` are
+ *   screen-door dithered out (fully gone at `near`) so pathogens passing the lens never
+ *   blot out the duel. Opaque + depth-writing, so no sorting cost.
+ */
+export function glowMaterial(glow: number, opts: THREE.MeshStandardMaterialParameters = {}, nearFade?: readonly [number, number]): THREE.MeshStandardMaterial {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.35, metalness: 0.15, flatShading: true, ...opts });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uGlow = { value: glow };
-    shader.fragmentShader = shader.fragmentShader
+    let fs = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform float uGlow;')
       .replace(
         '#include <emissivemap_fragment>',
         '#include <emissivemap_fragment>\n totalEmissiveRadiance += diffuseColor.rgb * uGlow;',
       );
+    if (nearFade) {
+      shader.uniforms.uFade = { value: new THREE.Vector2(nearFade[0], nearFade[1]) };
+      fs = fs.replace('#include <common>', '#include <common>\nuniform vec2 uFade;').replace(
+        '#include <clipping_planes_fragment>',
+        [
+          '#include <clipping_planes_fragment>',
+          '{',
+          '  float camD = length(vViewPosition);',
+          '  float vis = clamp((camD - uFade.x) / (uFade.y - uFade.x), 0.0, 1.0);',
+          '  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));',
+          '  if (vis < 1.0 && vis <= ign) discard;',
+          '}',
+        ].join('\n'),
+      );
+    }
+    shader.fragmentShader = fs;
   };
+  if (nearFade) mat.customProgramCacheKey = () => `glow-fade-${nearFade[0]}-${nearFade[1]}`;
   return mat;
 }

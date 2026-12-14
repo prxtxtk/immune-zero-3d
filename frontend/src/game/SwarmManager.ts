@@ -199,7 +199,8 @@ export class SwarmManager {
     // merged multi-part silhouettes; vertex colours split dark chitin from glowing parts
     const geos = [buildSwarmerGeometry(), buildEliteGeometry(), buildShooterGeometry()];
     for (let t = 0; t < 3; t++) {
-      const m = new THREE.InstancedMesh(geos[t], glowMaterial(0.55, { vertexColors: true }), SWARM_CAP);
+      // near-lens dither fade: gone inside 2.2 u of the camera, solid beyond 5 u
+      const m = new THREE.InstancedMesh(geos[t], glowMaterial(0.55, { vertexColors: true }, [2.2, 5.0]), SWARM_CAP);
       m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       m.setColorAt(0, this.col.setRGB(1, 1, 1));
       m.instanceColor!.setUsage(THREE.DynamicDrawUsage);
