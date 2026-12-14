@@ -1587,7 +1587,8 @@ export class Boss {
     const showGlyph = this.state === 'thrust_windup' || this.state === 'sweep_windup' || this.state === 'leap_windup';
     this.glyph.visible = showGlyph;
     if (showGlyph) {
-      this.glyph.position.set(this.pos.x, def.topY + 1.2, this.pos.z);
+      // just above the shoulders so it stays inside the lock-on frame even for the Colossus
+      this.glyph.position.set(this.pos.x, Math.min(def.topY + 1.2, def.centerY + 2.2), this.pos.z);
       this.glyph.scale.setScalar(2.2 + 0.25 * Math.sin(t * 22));
     }
     this.line.visible = this.state === 'thrust_windup';

@@ -61,6 +61,8 @@ export class IntelDashboard {
   private lastSampleKey = '';
   private visible = true;
   private throttle = 0;
+  /** Notified when Tab shows/hides the dock (the HUD hides its controls card under it). */
+  onVisibility: (visible: boolean) => void = () => {};
 
   constructor(
     host: HTMLElement,
@@ -132,6 +134,7 @@ export class IntelDashboard {
     this.visible = !this.visible;
     this.root.style.opacity = this.visible ? '1' : '0';
     this.root.style.pointerEvents = this.visible ? 'auto' : 'none';
+    this.onVisibility(this.visible);
   }
 
   setMode(mode: DashMode, engines: string[]): void {

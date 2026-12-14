@@ -160,6 +160,8 @@ export class GameEngine implements CombatHost {
   private slowMoT = 0;
   private sevChargeT = 0;
   private sevZoom = 0;
+  /** smoothed tall-boss framing factor (0 = normal rig) */
+  private camTall = 0;
   private bloomDuck = 0;
   private wasSeveranceReady = false;
   private zoomT = 0;
@@ -240,6 +242,9 @@ export class GameEngine implements CombatHost {
       onEngine: (e) => this.setEngine(e),
       onStress: (n) => (n > 0 ? this.stressTest(n) : this.exitStress()),
     });
+    // the controls card shares the bottom-right corner with the dock: show it only when the dock is hidden
+    this.dashboard.onVisibility = (v) => this.hud.setControlsVisible(!v);
+    this.hud.setControlsVisible(false);
     this.endModal = new EndModal(document.body);
     void this.connectBackend();
 
@@ -426,6 +431,7 @@ export class GameEngine implements CombatHost {
 
   start(): void {
     this.audio.init();
+    this.hud.hideModal(); // never leave the start menu over a running mission
     this.resetMission();
     this.state = 'playing';
   }
@@ -995,10 +1001,15 @@ export class GameEngine implements CombatHost {
     const rx = -fz; // right vector of (sin, cos)
     const rz = fx;
     // deathblow: drop to a low, close execution angle
-    const dist = CAM_DIST * (1 - 0.42 * zoomK) * (1 - 0.18 * this.sevZoom) - this.recoil * 0.6;
+    // tall locked boss (Colossus ~6 u): pull the boom back, lift the pivot and widen the shoulder
+    // offset so its head, shoulders and ☣ glyph stay in frame and our body doesn't cover its torso
+    const tall = this.lock?.kind === 'boss' ? Math.max(0, this.lock.boss.def.topY - 3.2) * (1 - zoomK) : 0;
+    this.camTall += (tall - this.camTall) * 0.08;
+    const tk = this.camTall;
+    const dist = (CAM_DIST + tk * 1.1) * (1 - 0.42 * zoomK) * (1 - 0.18 * this.sevZoom) - this.recoil * 0.6;
     const pitch = this.camPitch * (1 - 0.75 * zoomK) - 0.05 * zoomK;
-    const shoulder = CAM_SHOULDER * (1 + 0.6 * zoomK);
-    const pivotY = p.y * 0.5 + CAM_LOOK_Y - 0.5 * zoomK;
+    const shoulder = CAM_SHOULDER * (1 + 0.6 * zoomK + tk * 0.3);
+    const pivotY = p.y * 0.5 + CAM_LOOK_Y - 0.5 * zoomK + tk * 0.45;
     const px = p.x + rx * shoulder;
     const pz = p.z + rz * shoulder;
     const horiz = Math.cos(pitch) * dist;
@@ -1009,7 +1020,7 @@ export class GameEngine implements CombatHost {
       const tFrame = this.lock.kind === 'boss' ? 0.42 : 0.5;
       this.lookDesired.set(
         p.x + (this.lockPos.x - p.x) * tFrame + rx * shoulder * 0.4,
-        CAM_LOOK_Y + (this.lockPos.y - CAM_LOOK_Y) * 0.45,
+        CAM_LOOK_Y + (this.lockPos.y - CAM_LOOK_Y) * 0.45 + tk * 0.55,
         p.z + (this.lockPos.z - p.z) * tFrame + rz * shoulder * 0.4,
       );
     } else {

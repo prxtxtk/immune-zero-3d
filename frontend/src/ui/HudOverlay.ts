@@ -86,6 +86,7 @@ export class HudOverlay {
   private readonly goldPulse: HTMLElement;
   private goldT = 0;
   private readonly bannerEl: HTMLElement;
+  private readonly controlsEl: HTMLElement;
   private readonly bannerTitle: HTMLElement;
   private readonly bannerSub: HTMLElement;
   private bannerT = 0;
@@ -126,7 +127,7 @@ export class HudOverlay {
     );
     this.lockHint = el(
       'div',
-      'absolute left-1/2 top-[31%] -translate-x-1/2 text-xs tracking-[0.3em] text-cyan-200/80 hud-panel px-3 py-1.5 hidden',
+      'absolute left-1/2 top-[77%] -translate-x-1/2 text-xs tracking-[0.3em] text-cyan-200/80 hud-panel px-3 py-1.5 hidden',
       root,
       'CLICK TO CAPTURE MOUSE · ESC RELEASES',
     );
@@ -242,6 +243,7 @@ export class HudOverlay {
 
     // --- bottom-right: controls + status
     const ctl = el('div', 'hud-panel absolute bottom-4 right-4 px-3 py-2.5 text-[11px] leading-5 text-slate-300 w-[250px] max-[1150px]:hidden', root);
+    this.controlsEl = ctl;
     ctl.innerHTML = [
       '<div class="tracking-[0.25em] text-slate-400 font-semibold mb-1">CONTROLS</div>',
       '<div><b class="text-white">Mouse</b> look · <b class="text-white">WASD</b> move · <b class="text-white">LMB</b> slash</div>',
@@ -254,8 +256,9 @@ export class HudOverlay {
     this.statsText = el('div', 'mt-1.5 pt-1.5 border-t border-white/10 text-[10px] text-slate-400 tabular-nums', ctl);
 
     // --- center banner
-    this.bannerEl = el('div', 'absolute top-[34%] left-1/2 -translate-x-1/2 text-center hidden', root);
-    this.bannerTitle = el('div', 'text-5xl font-black tracking-[0.2em] drop-shadow-[0_0_18px_currentColor]', this.bannerEl);
+    // upper band, clear of the player, lock reticle and boss silhouette
+    this.bannerEl = el('div', 'absolute top-[17%] left-1/2 -translate-x-1/2 text-center hidden pointer-events-none', root);
+    this.bannerTitle = el('div', 'text-4xl font-black tracking-[0.2em] drop-shadow-[0_0_18px_currentColor]', this.bannerEl);
     this.bannerSub = el('div', 'text-sm tracking-[0.35em] text-slate-200 mt-2', this.bannerEl);
 
     for (let i = 0; i < FLOAT_POOL; i++) {
@@ -423,6 +426,11 @@ export class HudOverlay {
     f.el.style.color = color;
     f.el.style.fontSize = `${size}px`;
     f.el.style.opacity = '1';
+  }
+
+  /** The controls card is shown only while the Intel Dashboard dock is hidden (they share the corner). */
+  setControlsVisible(v: boolean): void {
+    this.controlsEl.style.display = v ? '' : 'none';
   }
 
   banner(title: string, sub: string, color: string, dur = 2.6): void {

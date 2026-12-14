@@ -9,6 +9,8 @@ const STAR_CAP = 4;
 const STAR_TIME = 0.16;
 /** Parry cues appear this many seconds before an attack lands. */
 export const CUE_LEAD = 0.45;
+/** Cue radius ≤ this × distance-to-camera (≈ 7% of the view height at FOV 58). */
+const CUE_MAX_SCREEN = 0.075;
 
 /**
  * Pooled InstancedMesh particles (swap-remove, single draw call) + expanding shock rings.
@@ -107,7 +109,7 @@ export class ParticleFX {
         side: THREE.DoubleSide,
         toneMapped: false,
       });
-    this.cues = new THREE.InstancedMesh(new THREE.RingGeometry(0.88, 1.0, 40), add(), CUE_CAP);
+    this.cues = new THREE.InstancedMesh(new THREE.RingGeometry(0.92, 1.0, 40), add(), CUE_CAP);
     this.cues.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.cues.setColorAt(0, this.col.setRGB(1, 1, 1));
     this.cues.instanceColor!.setUsage(THREE.DynamicDrawUsage);
@@ -211,8 +213,9 @@ export class ParticleFX {
     this.cueQ.copy(camera.quaternion);
     for (let i = 0; i < this.cueN; i++) {
       const o = i * 4;
-      const s = this.cueData[o + 3];
       this.cueV.set(this.cueData[o], this.cueData[o + 1], this.cueData[o + 2]);
+      // clamp to a max on-screen size: a ring near the lens must never become a screen-filling disc
+      const s = Math.min(this.cueData[o + 3], this.cueV.distanceTo(camera.position) * CUE_MAX_SCREEN);
       this.cueS.set(s, s, s);
       this.m4.compose(this.cueV, this.cueQ, this.cueS);
       this.cues.setMatrixAt(i, this.m4);

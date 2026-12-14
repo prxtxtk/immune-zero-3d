@@ -19,6 +19,8 @@ import {
 
 export const SWARM_CAP = 192;
 const BOLT_CAP = 96;
+/** cos(105°): melee pathogens may only start a swing from inside this arc of the player's facing. */
+const FAIR_ARC_COS = Math.cos((105 * Math.PI) / 180);
 const GLYPH_POOL = 10;
 const MAX_THREATS = 32;
 const ELITE_RIGS = 4;
@@ -616,6 +618,8 @@ export class SwarmManager {
 
     const px = player.pos.x;
     const pz = player.pos.z;
+    const fsx = Math.sin(player.yaw);
+    const fsz = Math.cos(player.yaw);
     // Attack-token pacing: however big the swarm (32–128), at most 3 swarmers swing at once;
     // the rest circle and flank. Elites / shooters have their own small budgets.
     let swarmTokens = 0;
@@ -707,10 +711,23 @@ export class SwarmManager {
           ax /= l;
           az /= l;
         }
+        // Fair-play rule: melee pathogens only swing from inside the player's guard arc (±105°),
+        // so every melee blow is on-screen and deflectable. Close ones behind the player drift
+        // around toward the front instead of back-stabbing.
+        const facing = -(fsx * ux + fsz * uz); // cos(angle between player facing and player->enemy)
+        const inFront = facing > FAIR_ARC_COS;
+        if (!inFront && t !== EnemyType.Shooter && dist < 6) {
+          const side = fsx * -uz + fsz * ux > 0 ? 1 : -1; // orbit the short way round
+          ax = ax * 0.4 + -uz * side * 0.9 - ux * 0.3;
+          az = az * 0.4 + ux * side * 0.9 - uz * 0.3;
+          const l = Math.hypot(ax, az) || 1;
+          ax /= l;
+          az /= l;
+        }
         tvx = ax * speed;
         tvz = az * speed;
         this.cd[i] -= dt;
-        if (st === S_CHASE && this.cd[i] <= 0 && !player.dead) {
+        if (st === S_CHASE && this.cd[i] <= 0 && !player.dead && (inFront || t === EnemyType.Shooter)) {
           if (t === EnemyType.Swarmer && dist < d.reach + 1.6 && agg > -0.3 && swarmTokens < maxSwarmTokens) {
             this.beginWindup(i, d.windup, 0);
             swarmTokens++;
@@ -876,6 +893,7 @@ export class SwarmManager {
     this.timer[i] = t;
     this.combo[i] = combo;
     if (this.type[i] === EnemyType.Elite) this.audio.windup();
+    else if (this.type[i] === EnemyType.Swarmer) this.audio.swarmWindup();
   }
 
   private react(i: number, o: Outcome, host: CombatHost): void {

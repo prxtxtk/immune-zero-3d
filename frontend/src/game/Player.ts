@@ -402,6 +402,8 @@ export class Player {
   /** Resolve an attack landing on the player. Pure game logic; feedback is the engine's job. */
   resolve(kind: AttackKind, srcX: number, srcZ: number, hpDmg: number, postureDmg: number, stance: number): Outcome {
     if (this.dead) return 'evade';
+    // i-frames while locked in our own Lysis Deathblow or the Phage Severance charge/release
+    if (this.lockT > 0 || this.ultPhase > 0) return 'evade';
     const tx = srcX - this.pos.x;
     const tz = srcZ - this.pos.z;
     const tl = Math.hypot(tx, tz) || 1;

@@ -262,6 +262,13 @@ export class AudioSynth {
     this.tone(1500, 0.05, 'sine', 0.04, 1900);
   }
 
+  /** Swarmer wind-up: a soft chitin click-rasp so mob swings are audible, never silent. */
+  swarmWindup(): void {
+    if (!this.gate('swindup', 140)) return;
+    this.noise(0.05, 0.12, 'bandpass', 2600, 1800, 4);
+    this.tone(1100, 0.04, 'triangle', 0.025, 1350);
+  }
+
   /** Dash whoosh: fast airy sweep. */
   dash(): void {
     if (!this.gate('dash', 60)) return;

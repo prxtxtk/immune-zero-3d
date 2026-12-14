@@ -7,8 +7,8 @@ Updated after every slice. Newest entry on top.
 ## ▶ CURRENT STATUS (2026-12-14)
 
 ### 1. Latest commit & completed slices
-- **HEAD:** tag **`polish-bosses`** (branch `main`, local only — no remote configured).
-- Done: `slice-0` → `slice-1a` → `slice-1a2` → `slice-1a3` → `slice-1b` → `slice-1c` → `slice-2` → `slice-3` → `85f6ac6` (dashboard hint fix) → `polish-1` → `polish-bosses`.
+- **HEAD:** tag **`polish-critique`** (branch `main`, local only — no remote configured).
+- Done: `slice-0` → `slice-1a` → `slice-1a2` → `slice-1a3` → `slice-1b` → `slice-1c` → `slice-2` → `slice-3` → `85f6ac6` (dashboard hint fix) → `polish-1` → `polish-bosses` → `polish-critique`.
 - **Pending: Slice 4** — `frontend/vercel.json`, `render.yaml`, `README.md` (Mermaid diagram + table from `docs/benchmarks.csv`), clean hosted start + fresh-clone smoke check.
 
 ### 2. Files modified in the latest work (`polish-1`)
@@ -49,6 +49,26 @@ $env:LOCAL_INTEL_MODE='true';  .venv\Scripts\python.exe -m pytest tests\test_ws_
 .venv\Scripts\python.exe -m ml.export_openvino
 .venv\Scripts\python.exe -m ml.benchmark
 ```
+
+---
+
+## polish-critique — QA critique + top-5 fairness/readability fixes  ✅ (2026-12-14)
+
+**Verify:** `npm --prefix frontend run build` → exit 0. The critique, with scores and evidence, is in `docs/GAMER_CRITIQUE.md` (overall 5.75/10 before fixes). Frontend-only; `/ws/swarm` contract, Intel Dashboard engines and 32/64/128 stress test unchanged.
+
+### Fixes
+1. **Parry cue rings no longer fill the screen** (`ParticleFX.cueEnd`): radius ≤ 0.075 × distance to camera, thinner ring.
+2. **No silent, off-screen rear attacks** (`SwarmManager.update`): melee swarmers/elites may only start a swing inside ±105° of the player's facing. Close ones behind orbit toward the front. Swarmer wind-ups now play a soft `AudioSynth.swarmWindup` tick.
+3. **I-frames during your own Deathblow / Severance** (`Player.resolve`): `lockT > 0 || ultPhase > 0` → `'evade'`.
+4. **Tall-boss lock-on framing** (`GameEngine.computeCameraGoal`, new smoothed `camTall`): for the Colossus the boom pulls back about 3 u, the pivot and look target rise, and the shoulder offset widens. ☣ glyph clamped to `centerY + 2.2` (`Boss.render`).
+5. **HUD collisions** (`HudOverlay`, `IntelDashboard.onVisibility`): the banner moved to `top-17%`, `text-4xl`, so it no longer sits over the player or reticle. The capture hint moved to `top-77%`. The controls card shows only while the dashboard is hidden with Tab (previously the two panels overlapped at 1280×720).
+- Extra guard: `GameEngine.start()` hides any open start modal.
+
+### Verified (browser pane visible, 1280×720)
+Deathblow/Severance hits → `evade`, HP unchanged. 32-agent run over 6 s: **21 wind-ups started in front, 0 behind**. The Wave 2 cue ring is small and on the Vanguard blade. The Wave 3 locked frame shows the whole Colossus, head and crown included, with the glyph at y 5.5 in frame. The controls card is hidden while the dock is shown. 128-agent stress test: 128 alive, 87 FPS, attackers 3 → 2 after exit. Mission FPS 95–100. Console on the current load: only the expected backend-offline probes. One `setControlsVisible is not a function` came from a hot-reload *between* two edits (stale module) and does not occur on a clean load.
+
+### Not fixed (listed in the critique)
+Identical 0.55 s perilous wind-ups (no feints), no camera-occluder fade for swarmers near the lens, and the end-modal "stewardship" praise after very short runs.
 
 ---
 
