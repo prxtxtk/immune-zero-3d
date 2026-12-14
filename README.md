@@ -106,6 +106,24 @@ flowchart LR
 ### ML pipeline (`ml/`)
 Behaviour cloning from a scripted flanking/dodging teacher, then a batched PPO fine-tune on CUDA (RTX 3050, ~7 min). After that: dynamic-batch ONNX → OpenVINO FP32 / FP16 IR → **NNCF INT8** with 200 real encoded calibration batches. INT8 vs FP32 action MAE: **0.0083 mean, 0.0198 worst batch** (target < 0.05).
 
+## Intel OpenVINO implementation
+
+Everything below runs on the Intel CPU and integrated GPU of the dev laptop (Core i5-12500H + Intel UHD Graphics). Versions: OpenVINO 2026.5.1, NNCF 3.5.0.
+
+| Piece | What it does | Where |
+|---|---|---|
+| **Model** | `SwarmSpatialPolicy`: a 354,180-parameter ConvNet. It reads a 3×16×16 ego-centric tactical grid plus 8 scalars per agent and outputs 4 actions. One batched call drives the whole swarm (1–128 agents). | `ml/model.py`, `ml/grid_encoder.py` |
+| **Export** | Dynamic-batch ONNX (batch 1..128) → OpenVINO IR in FP32 and FP16. | `ml/export_openvino.py` |
+| **INT8 quantization** | `nncf.quantize()` post-training quantization, calibrated on 200 batches of real encoded arena scenes. Action error vs FP32: 0.0083 mean, 0.0198 worst batch (target < 0.05); the IR is 3.6× smaller (0.40 vs 1.44 MB). | `ml/export_openvino.py` |
+| **CPU INT8 execution** | OpenVINO's runtime graph shows the INT8 convolutions running in AVX2 INT8 kernels (`brgconv_avx2_I8`, u8 activations). The fully-connected layers also run in INT8. | inspected via `get_runtime_model()` |
+| **iGPU FP16 execution** | The FP16 IR runs every layer in FP16 on the Intel iGPU. The device is chosen by `DEVICE_TYPE == integrated`, so a discrete NVIDIA card that OpenCL exposes as `GPU.1` is never used. | `backend/intel_swarm.py` |
+| **NPU / AUTO** | Runs the INT8 IR on `NPU` when present. Otherwise it uses `AUTO:<Intel iGPU>,CPU`: AUTO serves the first ticks on the CPU while the iGPU compiles, then hands over. The dashboard label follows the live `EXECUTION_DEVICES`, from "AUTO warm-up" on the CPU to "Intel(R) UHD Graphics [GPU.0]". | `backend/intel_swarm.py` |
+| **Runtime setup** | Every OpenVINO engine is compiled with the `LATENCY` performance hint and run through `ov.AsyncInferQueue`. Compiled models are kept in an on-disk model cache, so the expensive iGPU kernel compile happens only on the first launch; with a warm cache the iGPU engine is ready in about 0.85 s. | `backend/intel_swarm.py` |
+| **Live engine switching** | The game picks the engine per WebSocket message, so the 5 engines can be swapped mid-fight with no reconnect. The desktop exe warms all of them up before the window opens: about 1.5 s total, of which 0.85 s is the iGPU FP16 compile on a warm cache. | `backend/intel_swarm.py`, `launcher.py` |
+| **Honest telemetry** | Every tick reports `infer_ms` and `encode_ms` from `time.perf_counter()`, `cpu_pct` from `psutil`, and the real `FULL_DEVICE_NAME`. The dashboard plots these live; nothing is mocked. | `backend/intel_swarm.py`, `frontend/src/ui/IntelDashboard.ts` |
+| **Hardware check** | Prints the Python, PyTorch/CUDA, OpenVINO and NNCF versions and the available OpenVINO devices. | `ml/check_intel_env.py` |
+| **All-Intel desktop build** | The exe renders the game on the Intel iGPU as well, and shows the WebGL render GPU next to the inference device. | `launcher.py`, `frontend/src/game/GameEngine.ts` |
+
 ## Benchmarks (real, from `docs/benchmarks.csv`)
 
 Measured by `ml/benchmark.py` on the dev laptop (12th Gen Intel Core i5-12500H, Intel UHD Graphics iGPU), 20 warm-up + 200 timed runs per engine. CPU % is system-wide `psutil` over the timed window.
@@ -122,6 +140,23 @@ Measured by `ml/benchmark.py` on the dev laptop (12th Gen Intel Core i5-12500H, 
 | OpenVINO FP16 (UHD iGPU) | 128 | 2.168 | 2.467 | 59,029 | 2.86× | 17.2 | 0.734 | 0.00054 |
 
 **In-game (live, B=64, WebGL rendering on the same laptop):** PyTorch 9.35 ms · OV FP32 6.45 ms (1.4×) · OV FP16 iGPU 5.32 ms (1.9×) · OV INT8 4.18 ms (2.1×). These speedups are lower than the idle bench because the game shares the CPU and iGPU. The dashboard shows these live numbers, not the table.
+
+## Rendering performance (measured)
+
+Frame times are recorded with `requestAnimationFrame` inside the real Edge `--app` window, during scripted combat: parries, slash spam and the swarm. The dev laptop has a 144 Hz panel. The dashboard's **Render FPS** counter and its "WebGL render · GPU · % res" line show the same live.
+
+| Setup | Avg FPS | Typical frame (p50) | Slow frames (p95) | Worst frame | Frames over 50 ms |
+|---|---:|---:|---:|---:|---:|
+| Intel UHD iGPU, exe default, adaptive resolution settled at 60% (OpenVINO INT8 live) | 54.9 | 20.5 ms | 28.2 ms | 48.4 ms | 0 |
+| Intel UHD iGPU, full resolution | 42 | 21.1 ms | 34.6 ms | – | – |
+| RTX 3050 (`--dgpu`) | 141–144 | 6.9 ms | 7.1 ms | 20.9 ms | 0 |
+
+- **The demo video** was recorded on the Intel UHD at about **45 fps** on average.
+- **Stutter fix** (`GameEngine.prepareMaterials`):
+  - The cause: three.js re-resolved shader programs for transparent double-sided materials twice per object, every frame (40 times per frame), and compiled effect shaders on first use, mid-fight.
+  - Single-pass drawing plus a one-time shader precompile cut the worst combat frame from **396 ms to 21 ms**, and frames over 25 ms per run from up to 10 to **0**.
+- **On a weak iGPU the limit is the GPU, not the code.** On the UHD the main thread mostly waits on WebGL. Turning bloom off at 60% resolution reaches about 59 fps; the HUD blur costs about 2 fps.
+- **144 Hz vs 60 Hz:** at 144 Hz, frames that take 14–21 ms are shown at a jerky 48 fps. A 60 Hz display shows the same frames as a steady 60.
 
 > This laptop's integrated GPU reports itself as **Intel UHD Graphics** (OpenVINO `GPU.0`), not Iris Xe. The iGPU engine always picks the device whose `DEVICE_TYPE` is integrated, so it never runs on the NVIDIA dGPU (`GPU.1`). The dashboard shows the real `FULL_DEVICE_NAME`.
 
@@ -218,6 +253,18 @@ $env:LOCAL_INTEL_MODE='false'; .venv\Scripts\python.exe -m pytest tests\test_api
 ```powershell
 $env:LOCAL_INTEL_MODE='true'; .venv\Scripts\python.exe -m pytest tests\test_ws_swarm.py -v
 ```
+- **`test_api.py`** (hosted-safe):
+  - REST endpoints, leaderboard ordering and validation, on a throwaway SQLite DB.
+  - Guards that the hosted build never imports or requires `torch` / `openvino` / `nncf` / `onnx`.
+  - Last run: 24 passed.
+- **`test_ws_swarm.py`** (swarm tests: local Intel mode, needs the trained models in `ml/models`; skips itself otherwise). Checks:
+  - `/api/health` lists all 5 engines.
+  - Every engine at B = 64: the action count, agent IDs, values within [-1, 1], and the measured telemetry fields.
+  - All OpenVINO engines agree with PyTorch (action MAE < 0.05).
+  - Live engine switching on one connection.
+  - The 128-agent cap and truncation, an empty swarm, unknown-engine fallback, and malformed messages that leave the connection alive.
+  - The iGPU and NPU/AUTO engines never land on the NVIDIA dGPU.
+  - Last full local-mode run: 36 passed, 1 hosted-only test skipped.
 
 ## Repository layout
 
