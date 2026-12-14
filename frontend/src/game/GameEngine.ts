@@ -15,7 +15,7 @@ import { AudioSynth } from './AudioSynth';
 import { Boss, COLOSSUS, VANGUARD } from './Boss';
 import { Input } from './Input';
 import { ParticleFX } from './ParticleFX';
-import { Player, RIPOSTE_WINDOW, SHOCKWAVE_COOLDOWN, WHIRL_COOLDOWN, type SlashEvent } from './Player';
+import { Player, HEAL_MAX, HEAL_RECHARGE, RIPOSTE_WINDOW, SHOCKWAVE_COOLDOWN, WHIRL_COOLDOWN, type SlashEvent } from './Player';
 import { SwarmManager, type SlashResult } from './SwarmManager';
 import { RESOLVE_GAIN, STANCES, Weapons } from './Weapons';
 import {
@@ -370,6 +370,25 @@ export class GameEngine implements CombatHost {
       this.fx.ring(x, z, 0x9fb4c8, 1.4, 0.25);
       this.fx.burst(x, 0.08, z, 6, 0x8899aa, 2.2, 0.35, 0.1, 0.6, 0.5, 1);
     };
+    // Cytokine Flask (G)
+    this.player.onHealStart = () => {
+      const p = this.player.pos;
+      this.audio.healDrink();
+      this.fx.burst(p.x, 1.0, p.z, 10, 0x2bff88, 2, 0.6, 0.09, 0.95, 1.5, -2);
+    };
+    this.player.onHeal = (amount) => {
+      const p = this.player.pos;
+      this.audio.healRestore();
+      this.fx.ring(p.x, p.z, 0x2bff88, 2.4, 0.45);
+      this.fx.burst(p.x, 1.2, p.z, 26, 0x7dffb6, 4, 0.8, 0.11, 0.95, 2.5, -3);
+      if (amount > 0) this.hud.floatText(p.x, 2.6, p.z, `+${Math.round(amount)} HP`, '#5dffa0', 17);
+    };
+    this.player.onHealDenied = (why) => {
+      const p = this.player.pos;
+      this.audio.healDenied();
+      this.hud.floatText(p.x, 2.4, p.z, why === 'empty' ? 'FLASK RECHARGING' : 'HP FULL', '#9fb4c8', 12);
+    };
+    this.player.onHealRecharged = () => this.audio.healRecharged();
     this.arena.onThunder = () => this.audio.thunder();
     // light-slash pool: the ultimate's hanging cuts + the Iai Flash line
     const lineGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -856,6 +875,10 @@ export class GameEngine implements CombatHost {
         shockMax: SHOCKWAVE_COOLDOWN,
         whirlCd: this.player.whirlCd,
         whirlMax: WHIRL_COOLDOWN,
+        healCharges: this.player.healCharges,
+        healMax: HEAL_MAX,
+        healRefill: this.player.healCharges < HEAL_MAX ? HEAL_RECHARGE - this.player.healRefillT : 0,
+        healRefillMax: HEAL_RECHARGE,
         resolve: this.weapons.resolve,
         harmony: this.weapons.harmony,
         severanceReady: this.weapons.severanceReady,

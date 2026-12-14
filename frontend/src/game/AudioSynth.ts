@@ -377,6 +377,25 @@ export class AudioSynth {
     [784, 988, 1175].forEach((f, i) => this.tone(f, 0.3, 'triangle', 0.05, f, i * 0.06));
   }
 
+  /** Cytokine Flask: soft bubbling gulp, then a warm rising chime when the HP lands. */
+  healDrink(): void {
+    if (!this.gate('healDrink', 300)) return;
+    this.noise(0.3, 0.12, 'bandpass', 500, 900, 3);
+    this.tone(220, 0.25, 'sine', 0.04, 330);
+  }
+  healRestore(): void {
+    if (!this.gate('healRestore', 300)) return;
+    [523, 659, 784, 1047].forEach((f, i) => this.tone(f, 0.45, 'sine', 0.045, f * 1.01, i * 0.05));
+  }
+  healRecharged(): void {
+    if (!this.gate('healRecharged', 500)) return;
+    this.tone(1319, 0.25, 'triangle', 0.035, 1319);
+  }
+  healDenied(): void {
+    if (!this.gate('healDenied', 250)) return;
+    this.tone(180, 0.12, 'square', 0.03, 150);
+  }
+
   /** Lightning Step crouch glint: tiny bright metallic ting. */
   glint(): void {
     if (!this.gate('glint', 150)) return;

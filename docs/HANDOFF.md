@@ -54,6 +54,15 @@ $env:LOCAL_INTEL_MODE='true';  .venv\Scripts\python.exe -m pytest tests\test_ws_
 
 ---
 
+## heal — Cytokine Flask (G)  ✅ (2026-12-14)
+
+- **G** drinks a flask: +35 HP, 2 charges, each spent charge refills after 20 s (one at a time, also mid-fight). Committed 0.75 s drink (slow walk, can't slash/guard/dash), HP lands at 0.45 s. A press at full HP doesn't spend a charge; a press with no charges shows "FLASK RECHARGING".
+- HUD: HEAL icon beside Whirlwind with a charge badge + refill sweep (seconds shown when empty); controls card + title line list G. Procedural SFX (drink, restore chime, recharge ting, denied blip).
+- Also pushed earlier today: `setPixelRatio(1)` (33cb485).
+- Measured (dev build): 40 → 75 → 100 HP over two drinks, charges 2 → 1 → 0, empty press does nothing, refill gives a charge at 20 s, full-HP press keeps the charge, console clean. Not hand-played.
+
+---
+
 ## tune-easier — easier parry, slightly weaker Colossus  ✅ (2026-12-14)
 
 - **Bug found:** a tap kept the guard up only 0.22 s (`GUARD_TAP_HOLD`), which silently capped every deflect window at ~0.2 s: a tap 200–260 ms before impact was a plain HIT. Now 0.36 s (covers the widest window); spam stays policed by the mash rule.

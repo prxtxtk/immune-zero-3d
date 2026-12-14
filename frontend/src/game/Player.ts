@@ -16,6 +16,12 @@ const IAI_TIME = 0.14;
 const IAI_DIST = 7.5;
 /** Iai Flash is a finisher, not a spam button. */
 export const IAI_COOLDOWN = 3.5;
+/** Cytokine Flask (G): charges, refill time per charge, HP restored, drink duration, when it lands. */
+export const HEAL_MAX = 2;
+export const HEAL_RECHARGE = 20;
+const HEAL_AMOUNT = 35;
+const HEAL_TIME = 0.75;
+const HEAL_APPLY_AT = 0.45;
 /** Riposte: window after a perfect deflect where the next slash hits much harder. */
 export const RIPOSTE_WINDOW = 1.1;
 const DASH_TIME = 0.2; // i-frames (CLAUDE.md §5)
@@ -90,6 +96,19 @@ export class Player {
   private hitIFrameT = 0;
   /** Iai Flash cooldown remaining (s) */
   iaiCd = 0;
+  // Cytokine Flask
+  healCharges = HEAL_MAX;
+  /** seconds accumulated toward the next charge */
+  healRefillT = 0;
+  private healT = 0;
+  private healApplied = false;
+  onHeal: (amount: number) => void = () => {};
+  onHealStart: () => void = () => {};
+  onHealDenied: (reason: 'empty' | 'full') => void = () => {};
+  onHealRecharged: () => void = () => {};
+  get healing(): boolean {
+    return this.healT > 0;
+  }
   private dashT = 0;
   private dashCd = 0;
   readonly dashDir = new THREE.Vector2();
@@ -229,6 +248,9 @@ export class Player {
     this.sprinting = this.ultCutting = false;
     this.lmbHoldT = this.iaiT = this.iaiCharge = this.riposteT = 0;
     this.guardHoldT = this.deflectPenalty = this.hitIFrameT = this.iaiCd = 0;
+    this.healCharges = HEAL_MAX;
+    this.healRefillT = this.healT = 0;
+    this.healApplied = false;
     this.lastPressContact = this.lastPressMash = false;
     this.iaiReadyFired = false;
     this.model.root.visible = true;
@@ -266,7 +288,44 @@ export class Player {
       return;
     }
 
-    const canAct = this.hurtT <= 0 && this.lockT <= 0 && this.ultPhase === 0;
+    // --- Cytokine Flask: charges refill over time (one at a time)
+    if (this.healCharges < HEAL_MAX) {
+      this.healRefillT += dt;
+      if (this.healRefillT >= HEAL_RECHARGE) {
+        this.healRefillT = 0;
+        this.healCharges++;
+        this.onHealRecharged();
+      }
+    } else {
+      this.healRefillT = 0;
+    }
+    // drinking: a committed 0.75 s (slow walk only); the HP lands partway through
+    if (this.healT > 0) {
+      this.healT -= dt;
+      if (!this.healApplied && HEAL_TIME - this.healT >= HEAL_APPLY_AT) {
+        this.healApplied = true;
+        const before = this.hp;
+        this.hp = Math.min(MAX_HP, this.hp + HEAL_AMOUNT);
+        this.onHeal(this.hp - before);
+      }
+    }
+
+    const canAct = this.hurtT <= 0 && this.lockT <= 0 && this.ultPhase === 0 && this.healT <= 0;
+
+    // --- G: drink (not mid-dash, not while guarding; a full-health press doesn't waste a charge)
+    if (canAct && this.dashT <= 0 && this.iaiT <= 0 && !this.guarding && input.consume('KeyG', 0.15)) {
+      if (this.healCharges <= 0) this.onHealDenied('empty');
+      else if (this.hp >= MAX_HP) this.onHealDenied('full');
+      else {
+        this.healCharges--;
+        this.healT = HEAL_TIME;
+        this.healApplied = false;
+        this.slashT = 0;
+        this.lmbHoldT = 0;
+        this.iaiCharge = 0;
+        this.onHealStart();
+      }
+    }
 
     // --- camera-relative movement intent
     let fwd = 0;
@@ -408,7 +467,7 @@ export class Player {
     if (this.slashT > 0) speed *= 0.35;
     if (this.whirlT > 0) speed *= 0.55;
     if (this.lmbHoldT > 0.12) speed *= 0.4; // planted while drawing the Iai
-    if (!canAct) speed = 0;
+    if (!canAct) speed = this.healT > 0 && this.hurtT <= 0 && this.lockT <= 0 ? GUARD_SPEED * 0.7 : 0; // drinking: slow walk
     if (this.iaiT > 0) {
       // Iai Flash: near-instant straight-line dash, i-frames, cut emitted on arrival
       this.iaiT -= dt;

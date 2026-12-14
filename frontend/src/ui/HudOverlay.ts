@@ -25,6 +25,11 @@ export interface HudState {
   shockMax: number;
   whirlCd: number;
   whirlMax: number;
+  healCharges: number;
+  healMax: number;
+  /** seconds until the next charge (0 when full) */
+  healRefill: number;
+  healRefillMax: number;
   resolve: number;
   harmony: readonly boolean[];
   severanceReady: boolean;
@@ -105,6 +110,8 @@ export class HudOverlay {
   private readonly lockHint: HTMLElement;
   private readonly abilityR: { wrap: HTMLElement; shade: HTMLElement; num: HTMLElement };
   private readonly abilityC: { wrap: HTMLElement; shade: HTMLElement; num: HTMLElement };
+  private readonly abilityG: { wrap: HTMLElement; shade: HTMLElement; num: HTMLElement };
+  private readonly healBadge: HTMLElement;
   private readonly resolveWrap: HTMLElement;
   private readonly resolveFill: HTMLElement;
   private readonly resolveLabel: HTMLElement;
@@ -201,6 +208,10 @@ export class HudOverlay {
     const rtrack = el('div', 'bar-track h-1.5 rounded-sm', this.resolveWrap);
     this.resolveFill = el('div', 'bar-fill bg-gradient-to-r from-amber-500 via-yellow-200 to-amber-400', rtrack);
     this.abilityC = ability('C', 'WHIRLWIND', '#2bff88');
+    // Cytokine Flask: icon with charge badge; the shade sweeps while the next charge refills
+    this.abilityG = ability('G', 'HEAL', '#5dffa0');
+    this.healBadge = el('div', 'absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-400 text-[#04120a] text-[11px] font-black grid place-items-center shadow-[0_0_8px_#5dffa0]', this.abilityG.wrap.parentElement!);
+    this.abilityG.wrap.parentElement!.classList.add('relative');
 
     // --- top-right: audio toggle (clickable)
     const audioBox = el('div', 'hud-panel absolute top-4 right-4 px-2.5 py-1.5 flex items-center gap-2 pointer-events-auto', root);
@@ -256,7 +267,7 @@ export class HudOverlay {
       '<div><b class="text-white">Shift</b> dash · into <span class="text-rose-400">☣ thrust</span> = Mikiri</div>',
       '<div><b class="text-white">Space</b> jump <span class="text-rose-400">☣ sweeps</span> · LMB mid-air = slam</div>',
       '<div><b class="text-white">E</b> Deathblow a broken foe · <b class="text-white">1/2/3</b> stance</div>',
-      '<div><b class="text-white">R</b> shockwave · <b class="text-white">C</b> whirlwind · <b class="text-amber-300">X</b> stance ultimate</div>',
+      '<div><b class="text-white">R</b> shockwave · <b class="text-white">C</b> whirlwind · <b class="text-emerald-300">G</b> heal (2 charges, refill 20 s) ·<b class="text-amber-300">X</b> stance ultimate</div>',
       '<div class="text-slate-400">Bosses guard while idle — deflect, then punish.</div>',
       '<div class="text-slate-500"><b>M</b> mute · <b>V</b> impact flashes · <b>Tab</b> Intel dock</div>',
     ].join('');
@@ -366,6 +377,23 @@ export class HudOverlay {
         this.last.set(`abg${key}`, bg);
         a.shade.style.background = bg;
         a.wrap.style.opacity = pct > 0 ? '0.75' : '1';
+      }
+    }
+
+    // Cytokine Flask: charges badge; the sweep + seconds show the refill of the next charge.
+    // Usable whenever at least one charge is left, so it only dims when empty.
+    {
+      const g = this.abilityG;
+      const refilling = s.healRefill > 0;
+      const pct = refilling ? Math.round((s.healRefill / s.healRefillMax) * 100) : 0;
+      this.set('hgc', this.healBadge, String(s.healCharges));
+      this.set('hgn', g.num, s.healCharges === 0 && refilling ? String(Math.ceil(s.healRefill)) : '');
+      const bg = pct > 0 ? `conic-gradient(rgba(4,8,20,${s.healCharges > 0 ? 0.45 : 0.78}) ${pct}%, transparent ${pct}%)` : 'transparent';
+      if (this.last.get('hgbg') !== bg) {
+        this.last.set('hgbg', bg);
+        g.shade.style.background = bg;
+        g.wrap.style.opacity = s.healCharges > 0 ? '1' : '0.7';
+        this.healBadge.style.background = s.healCharges > 0 ? '' : '#475569';
       }
     }
 
@@ -487,7 +515,7 @@ export class HudOverlay {
           <div class="hud-panel py-2"><b class="text-white">Space over ☣</b><br/>Jump the Sweep</div>
         </div>
         <button id="startBtn" class="mt-7 px-10 py-3.5 rounded-lg bg-cyan-400 text-slate-950 font-black tracking-[0.3em] hover:bg-cyan-300 hover:shadow-[0_0_30px_#22e6ff] transition cursor-pointer">PLAY MISSION</button>
-        <div class="mt-3 text-[11px] text-slate-500">WASD move · LMB slash · RMB deflect · Shift dash · Space jump · 1/2/3 stance · Headphones recommended</div>
+        <div class="mt-3 text-[11px] text-slate-500">WASD move · LMB slash · RMB deflect · Shift dash · Space jump · G heal · 1/2/3 stance · Headphones recommended</div>
         <div id="modeBadge" class="mt-4 inline-block px-3 py-1 rounded-full text-[10px] tracking-[0.25em] border border-white/15 text-slate-400">CHECKING BACKEND…</div>
       </div>`;
     this.modal.querySelector<HTMLButtonElement>('#startBtn')!.addEventListener('click', () => {
