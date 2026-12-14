@@ -4,16 +4,81 @@ import type { ParticleFX } from './ParticleFX';
 import type { Player, SlashEvent } from './Player';
 import { createGlyphTexture, type SwarmManager } from './SwarmManager';
 import { STANCES, type Weapons } from './Weapons';
-import { ARENA_RADIUS, EnemyType, STANCE_COLORS, angleDiff, glowMaterial, type CombatHost, type Outcome } from './types';
+import { ARENA_RADIUS, EnemyType, STANCE_COLORS, angleDiff, type CombatHost, type Outcome } from './types';
 
-const R = 2.2;
-const MAX_HP = 760;
-const MAX_POSTURE = 280;
 const SWEEP_RADIUS = 11;
-/** Wind-up before each combo hit: right slash, left slash, delayed heavy overhead. */
-const COMBO_WINDUP = [0.5, 0.55, 0.7] as const;
 
-type BossState =
+export interface BossDef {
+  key: 'vanguard' | 'colossus';
+  name: string;
+  /** body radius for hit tests / collision */
+  radius: number;
+  hp: number;
+  posture: number;
+  /** Deathblow phases (pips) */
+  phases: number;
+  /** wind-ups per combo hit; the last hit is the heavy overhead */
+  combo1: readonly number[];
+  combo2: readonly number[];
+  hasSweep: boolean;
+  hasSummon: boolean;
+  plates: number;
+  speed: number;
+  reach: number;
+  lunge: number;
+  hipBase: number;
+  centerY: number;
+  topY: number;
+  dmg: readonly [number, number];
+  pdmg: readonly [number, number];
+}
+
+export const VANGUARD: BossDef = {
+  key: 'vanguard',
+  name: 'BIO-RONIN VANGUARD',
+  radius: 1.0,
+  hp: 340,
+  posture: 170,
+  phases: 1,
+  combo1: [0.42, 0.48, 0.58],
+  combo2: [0.42, 0.48, 0.58],
+  hasSweep: false,
+  hasSummon: false,
+  plates: 0,
+  speed: 5.6,
+  reach: 2.9,
+  lunge: 12,
+  hipBase: 1.42,
+  centerY: 1.9,
+  topY: 3.2,
+  dmg: [12, 20],
+  pdmg: [18, 28],
+};
+
+export const COLOSSUS: BossDef = {
+  key: 'colossus',
+  name: 'MRSA-OMEGA COLOSSUS',
+  radius: 2.2,
+  hp: 760,
+  posture: 280,
+  phases: 2,
+  // right cleave -> left sweep -> delayed overhead slam; phase 2 adds a 4th faster hit
+  combo1: [0.5, 0.55, 0.7],
+  combo2: [0.42, 0.45, 0.5, 0.62],
+  hasSweep: true,
+  hasSummon: true,
+  plates: 6,
+  speed: 3.8,
+  reach: 4.8,
+  lunge: 14,
+  hipBase: 2.45,
+  centerY: 3.3,
+  topY: 6.1,
+  dmg: [14, 22],
+  pdmg: [20, 32],
+};
+
+export type BossState =
   | 'hidden'
   | 'intro'
   | 'idle'
@@ -31,18 +96,22 @@ type BossState =
   | 'dead';
 
 /**
- * MRSA-Omega: 2 Deathblow phases, 6 orbiting armor plates, rhythmic 3-hit deflectable combo,
- * Perilous Thrust (Mikiri it) and Perilous Sweep (jump it), periodic minion summons.
+ * Sekiro-style duel bosses. One class, two rigs sharing the same skeleton names:
+ *  - Bio-Ronin Vanguard (~3.0 u): fast horned duelist, 3-hit deflectable combo + Perilous Thrust, 1 Deathblow.
+ *  - MRSA-Omega Colossus (~5.8 u): ribcage core, dark-crown halo, 6 shield plates that shatter as posture breaks,
+ *    5-unit crimson greatsword; Phase 1 3-hit rhythm + Thrust + Sweep; Phase 2 4-hit combo, summons and a
+ *    rotating AMR resistance aura.
  */
 export class Boss {
   state: BossState = 'hidden';
   phase = 1;
-  hp = MAX_HP;
+  hp: number;
   posture = 0;
-  readonly maxHp = MAX_HP;
-  readonly maxPosture = MAX_POSTURE;
+  readonly maxHp: number;
+  readonly maxPosture: number;
   resist = -1;
   readonly pos = new THREE.Vector3(0, 0, -12);
+  deathblowCandidate = false;
   private vx = 0;
   private vz = 0;
   private yaw = 0;
@@ -50,6 +119,7 @@ export class Boss {
   private cd = 2;
   private comboLeft = 0;
   private comboIdx = 0;
+  private comboLen = 3;
   private ldx = 0;
   private ldz = 1;
   private resolved = false;
@@ -58,14 +128,15 @@ export class Boss {
   private postureIdle = 0;
   private flash = 0;
   private mutateT = 0;
+  private auraT = 0;
   private lastSlash = -1;
   private y = 0;
   private time = 0;
-  private platesAlive = 6;
-  deathblowCandidate = false;
+  private lastDt = 0;
+  private platesBrokenPhase = 0;
+  private stride = 0;
 
   private readonly group = new THREE.Group();
-  // articulated colossus rig
   private readonly hips = new THREE.Group();
   private readonly torso = new THREE.Group();
   private readonly head = new THREE.Group();
@@ -77,15 +148,15 @@ export class Boss {
   private readonly thighs: THREE.Group[] = [];
   private readonly knees: THREE.Group[] = [];
   private readonly plateRing = new THREE.Group();
-  private readonly coreMat: THREE.MeshBasicMaterial;
-  private readonly bladeMat: THREE.MeshBasicMaterial;
-  private readonly armorMat: THREE.MeshStandardMaterial;
-  private readonly core: THREE.Mesh;
-  private stride = 0;
   private readonly plates: THREE.Mesh[] = [];
+  private readonly halo = new THREE.Group();
+  private readonly coreMat: THREE.MeshStandardMaterial;
+  private readonly edgeMat: THREE.MeshStandardMaterial;
+  private readonly armorMat: THREE.MeshStandardMaterial;
   private readonly plateMat: THREE.MeshStandardMaterial;
   private readonly auraMat: THREE.MeshBasicMaterial;
   private readonly aura: THREE.Mesh;
+  private readonly shadow: THREE.Mesh;
   private readonly reticle: THREE.Mesh;
   private readonly glyph: THREE.Sprite;
   private readonly line: THREE.Mesh;
@@ -94,127 +165,65 @@ export class Boss {
   private readonly sweepMat: THREE.MeshBasicMaterial;
   private readonly light: THREE.PointLight;
   private readonly col = new THREE.Color();
-  private lastDt = 0;
   private readonly cueP = new THREE.Vector3();
-  /** Chest height for camera framing / lock marker. */
-  readonly centerY = 3.2;
+  private readonly tmpV = new THREE.Vector3();
+  private core: THREE.Object3D;
 
   constructor(
     scene: THREE.Scene,
     private readonly fx: ParticleFX,
     private readonly audio: AudioSynth,
+    readonly def: BossDef,
   ) {
-    // ---- biomechanical colossus (~5.5 units tall)
-    this.armorMat = new THREE.MeshStandardMaterial({ color: 0x3a1018, metalness: 0.7, roughness: 0.3, flatShading: true });
-    const darkMat = new THREE.MeshStandardMaterial({ color: 0x14060a, metalness: 0.5, roughness: 0.5, flatShading: true });
-    this.coreMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.8, 0.15, 0.25), toneMapped: false });
-    this.bladeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 0.2, 0.3), toneMapped: false });
-    const mesh = (g: THREE.BufferGeometry, m: THREE.Material, p: THREE.Object3D, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
-      const o = new THREE.Mesh(g, m);
-      o.position.set(x, y, z);
-      o.rotation.set(rx, ry, rz);
-      p.add(o);
-      return o;
-    };
-    this.group.add(this.hips);
-    this.hips.position.y = 2.3;
-    mesh(new THREE.CylinderGeometry(0.75, 0.85, 0.5, 8), darkMat, this.hips);
-    for (const s of [-1, 1]) {
-      const th = new THREE.Group();
-      th.position.set(s * 0.72, -0.1, 0);
-      this.hips.add(th);
-      mesh(new THREE.CylinderGeometry(0.4, 0.3, 1.25, 7), this.armorMat, th, 0, -0.6, 0);
-      mesh(new THREE.DodecahedronGeometry(0.42, 0), darkMat, th, s * 0.1, -0.05, 0);
-      const kn = new THREE.Group();
-      kn.position.y = -1.2;
-      th.add(kn);
-      mesh(new THREE.IcosahedronGeometry(0.3, 0), darkMat, kn);
-      mesh(new THREE.CylinderGeometry(0.3, 0.22, 1.05, 7), this.armorMat, kn, 0, -0.55, 0);
-      mesh(new THREE.BoxGeometry(0.65, 0.25, 0.95), darkMat, kn, 0, -1.0, 0.15);
-      mesh(new THREE.BoxGeometry(0.08, 0.7, 0.08), this.coreMat, kn, 0, -0.5, 0.28);
-      this.thighs.push(th);
-      this.knees.push(kn);
-    }
-    // ribcage core
-    this.torso.position.y = 0.25;
-    this.hips.add(this.torso);
-    mesh(new THREE.CylinderGeometry(0.28, 0.34, 1.9, 6), darkMat, this.torso, 0, 0.95, -0.25);
-    this.core = mesh(new THREE.IcosahedronGeometry(0.62, 1), this.coreMat, this.torso, 0, 1.15, 0.12);
-    for (let k = 0; k < 5; k++) {
-      const rr = 0.95 - Math.abs(k - 2) * 0.1;
-      const rib = mesh(new THREE.TorusGeometry(rr, 0.085, 5, 18, Math.PI * 1.3), this.armorMat, this.torso, 0, 0.55 + k * 0.28, 0, Math.PI / 2, 0, 0);
-      rib.rotation.z = -Math.PI * 0.15 - Math.PI / 2;
-    }
-    mesh(new THREE.CylinderGeometry(1.2, 0.75, 0.65, 7), this.armorMat, this.torso, 0, 2.0, 0);
-    for (const s of [-1, 1]) {
-      mesh(new THREE.DodecahedronGeometry(0.6, 0), this.armorMat, this.torso, s * 1.3, 2.15, 0);
-      mesh(new THREE.ConeGeometry(0.16, 0.8, 4), darkMat, this.torso, s * 1.45, 2.65, 0, 0, 0, s * -0.5);
-    }
-    // head + glowing crown
-    this.head.position.y = 2.45;
-    this.torso.add(this.head);
-    mesh(new THREE.IcosahedronGeometry(0.42, 0), darkMat, this.head, 0, 0.15, 0.1);
-    mesh(new THREE.BoxGeometry(0.5, 0.06, 0.08), this.coreMat, this.head, 0, 0.18, 0.45);
-    mesh(new THREE.ConeGeometry(0.25, 0.45, 5), this.armorMat, this.head, 0, -0.12, 0.35, 2.4, 0, 0);
-    for (let k = 0; k < 7; k++) {
-      const a = (k / 7) * Math.PI * 2;
-      mesh(new THREE.ConeGeometry(0.07, 0.55 + (k % 2) * 0.2, 4), this.coreMat, this.head, Math.cos(a) * 0.34, 0.6, Math.sin(a) * 0.34, Math.sin(a) * 0.35, 0, -Math.cos(a) * 0.35);
-    }
-    // right arm + massive energy cleaver
-    this.armR.position.set(-1.4, 2.05, 0); // character's right = local -X
-    this.torso.add(this.armR);
-    mesh(new THREE.CylinderGeometry(0.27, 0.21, 1.3, 7), this.armorMat, this.armR, 0, -0.65, 0);
-    this.elbowR.position.y = -1.3;
-    this.armR.add(this.elbowR);
-    mesh(new THREE.IcosahedronGeometry(0.25, 0), darkMat, this.elbowR);
-    mesh(new THREE.CylinderGeometry(0.22, 0.3, 1.2, 7), this.armorMat, this.elbowR, 0, -0.6, 0);
-    this.wristR.position.y = -1.3;
-    this.elbowR.add(this.wristR);
-    mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.9, 6), darkMat, this.wristR, 0, 0, 0);
-    mesh(new THREE.BoxGeometry(0.14, 3.6, 1.0), darkMat, this.wristR, 0, -2.2, 0.15);
-    mesh(new THREE.BoxGeometry(0.07, 3.6, 0.16), this.bladeMat, this.wristR, 0, -2.2, 0.68);
-    mesh(new THREE.BoxGeometry(0.16, 0.3, 1.2), this.bladeMat, this.wristR, 0, -0.45, 0.15);
-    // left arm claw
-    this.armL.position.set(1.4, 2.05, 0);
-    this.torso.add(this.armL);
-    mesh(new THREE.CylinderGeometry(0.27, 0.21, 1.3, 7), this.armorMat, this.armL, 0, -0.65, 0);
-    this.elbowL.position.y = -1.3;
-    this.armL.add(this.elbowL);
-    mesh(new THREE.CylinderGeometry(0.22, 0.28, 1.2, 7), this.armorMat, this.elbowL, 0, -0.6, 0);
-    for (let k = -1; k <= 1; k++) mesh(new THREE.ConeGeometry(0.07, 0.6, 4), this.coreMat, this.elbowL, k * 0.14, -1.45, 0.05, Math.PI, 0, 0);
+    this.hp = this.maxHp = def.hp;
+    this.maxPosture = def.posture;
+    const colossus = def.key === 'colossus';
+    this.armorMat = new THREE.MeshStandardMaterial({
+      color: colossus ? 0x2a0c12 : 0x14161c,
+      metalness: 0.75,
+      roughness: 0.32,
+      flatShading: true,
+    });
+    this.coreMat = new THREE.MeshStandardMaterial({ color: 0x220306, emissive: colossus ? 0xff1e3c : 0xffa040, emissiveIntensity: 1.6, roughness: 0.4 });
+    this.edgeMat = new THREE.MeshStandardMaterial({ color: 0x1a0306, emissive: colossus ? 0xff1a30 : 0xffb347, emissiveIntensity: 1.4, metalness: 0.6, roughness: 0.3 });
+    this.plateMat = new THREE.MeshStandardMaterial({ color: 0x3a1018, metalness: 0.8, roughness: 0.25, flatShading: true, emissive: 0x000000 });
+    this.core = colossus ? this.buildColossus() : this.buildRonin();
 
-    // 6 orbiting shield plates at chest height
-    this.plateRing.position.y = 3.4;
+    // plates (Colossus only)
+    this.plateRing.position.y = 3.6;
     this.group.add(this.plateRing);
-    this.plateMat = glowMaterial(0.35, { color: 0x6a1a2a, metalness: 0.6, roughness: 0.25 });
-    const plateGeo = new THREE.BoxGeometry(1.4, 1.9, 0.22);
-    for (let i = 0; i < 6; i++) {
+    const plateGeo = new THREE.BoxGeometry(1.4, 1.9, 0.18);
+    for (let i = 0; i < def.plates; i++) {
       const p = new THREE.Mesh(plateGeo, this.plateMat);
       this.plateRing.add(p);
       this.plates.push(p);
     }
 
-    this.auraMat = new THREE.MeshBasicMaterial({
-      wireframe: true,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      toneMapped: false,
-    });
+    this.auraMat = new THREE.MeshBasicMaterial({ wireframe: true, transparent: true, opacity: 0.55, depthWrite: false, toneMapped: false });
     this.aura = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), this.auraMat);
-    this.aura.position.y = 3.0;
-    this.aura.scale.set(2.6, 3.4, 2.6);
+    this.aura.position.y = def.centerY;
+    this.aura.scale.set(def.radius * 1.3, def.topY * 0.55, def.radius * 1.3);
     this.group.add(this.aura);
 
-    this.light = new THREE.PointLight(0xff2040, 14, 16, 1.6);
-    this.light.position.set(0, 3.5, 1.5);
+    this.light = new THREE.PointLight(colossus ? 0xff2040 : 0xffa040, 10, 14, 1.6);
+    this.light.position.set(0, def.centerY + 0.5, 1.5);
     this.group.add(this.light);
     this.group.visible = false;
     scene.add(this.group);
 
+    this.shadow = new THREE.Mesh(
+      new THREE.CircleGeometry(1, 32),
+      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.55, depthWrite: false }),
+    );
+    this.shadow.rotation.x = -Math.PI / 2;
+    this.shadow.position.y = 0.025;
+    this.shadow.scale.setScalar(def.radius * 1.25);
+    this.shadow.visible = false;
+    scene.add(this.shadow);
+
     this.reticle = new THREE.Mesh(
-      new THREE.RingGeometry(0.9, 1.15, 4, 1, Math.PI / 4),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.1, 0.15), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false, toneMapped: false, side: THREE.DoubleSide }),
+      new THREE.RingGeometry(0.9, 1.08, 4, 1, Math.PI / 4),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 0.08, 0.12), transparent: true, depthWrite: false, depthTest: false, toneMapped: false, side: THREE.DoubleSide }),
     );
     this.reticle.visible = false;
     this.reticle.renderOrder = 11;
@@ -225,21 +234,178 @@ export class Boss {
     this.glyph.renderOrder = 12;
     scene.add(this.glyph);
 
-    const lineGeo = new THREE.PlaneGeometry(1.1, 1);
+    const lineGeo = new THREE.PlaneGeometry(1.0, 1);
     lineGeo.rotateX(-Math.PI / 2);
     lineGeo.translate(0, 0, 0.5);
-    this.lineMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.05, 0.12), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+    this.lineMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 0.05, 0.1), transparent: true, depthWrite: false, toneMapped: false });
     this.line = new THREE.Mesh(lineGeo, this.lineMat);
     this.line.visible = false;
     scene.add(this.line);
 
     const ringGeo = new THREE.RingGeometry(0.86, 1, 72);
     ringGeo.rotateX(-Math.PI / 2);
-    this.sweepMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.08, 0.15), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+    this.sweepMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 0.06, 0.12), transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
     this.sweepRing = new THREE.Mesh(ringGeo, this.sweepMat);
     this.sweepRing.visible = false;
     scene.add(this.sweepRing);
   }
+
+  // ------------------------------------------------------------------ models
+
+  private static mesh(g: THREE.BufferGeometry, m: THREE.Material, p: THREE.Object3D, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0): THREE.Mesh {
+    const o = new THREE.Mesh(g, m);
+    o.position.set(x, y, z);
+    o.rotation.set(rx, ry, rz);
+    p.add(o);
+    return o;
+  }
+
+  /** ~5.8 u armored bio-titan with ribcage core, floating dark-crown halo and a 5-unit greatsword. */
+  private buildColossus(): THREE.Object3D {
+    const M = Boss.mesh;
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x0c0507, metalness: 0.5, roughness: 0.55, flatShading: true });
+    const boneMat = new THREE.MeshStandardMaterial({ color: 0x4a2a26, metalness: 0.3, roughness: 0.6, flatShading: true });
+    this.group.add(this.hips);
+    this.hips.position.y = this.def.hipBase;
+    M(new THREE.CylinderGeometry(0.8, 0.9, 0.55, 8), darkMat, this.hips);
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2;
+      M(new THREE.BoxGeometry(0.5, 0.7, 0.1), this.armorMat, this.hips, Math.cos(a) * 0.85, -0.35, Math.sin(a) * 0.85, 0.2, -a + Math.PI / 2, 0);
+    }
+    for (const s of [-1, 1]) {
+      const th = new THREE.Group();
+      th.position.set(s * 0.72, -0.1, 0);
+      this.hips.add(th);
+      M(new THREE.CylinderGeometry(0.42, 0.3, 1.3, 7), this.armorMat, th, 0, -0.62, 0);
+      M(new THREE.DodecahedronGeometry(0.45, 0), darkMat, th, s * 0.1, -0.05, 0);
+      const kn = new THREE.Group();
+      kn.position.y = -1.25;
+      th.add(kn);
+      M(new THREE.IcosahedronGeometry(0.32, 0), boneMat, kn, 0, 0, 0.08);
+      M(new THREE.CylinderGeometry(0.32, 0.22, 1.1, 7), this.armorMat, kn, 0, -0.58, 0);
+      M(new THREE.BoxGeometry(0.7, 0.25, 1.0), darkMat, kn, 0, -1.08, 0.18);
+      this.thighs.push(th);
+      this.knees.push(kn);
+    }
+    this.torso.position.y = 0.25;
+    this.hips.add(this.torso);
+    M(new THREE.CylinderGeometry(0.28, 0.36, 2.0, 6), darkMat, this.torso, 0, 1.0, -0.28);
+    const core = M(new THREE.IcosahedronGeometry(0.58, 1), this.coreMat, this.torso, 0, 1.2, 0.12);
+    for (let k = 0; k < 6; k++) {
+      const rr = 1.0 - Math.abs(k - 2.5) * 0.09;
+      const rib = M(new THREE.TorusGeometry(rr, 0.08, 5, 18, Math.PI * 1.3), boneMat, this.torso, 0, 0.5 + k * 0.27, 0, Math.PI / 2, 0, 0);
+      rib.rotation.z = -Math.PI * 0.15 - Math.PI / 2;
+    }
+    M(new THREE.CylinderGeometry(1.25, 0.8, 0.7, 7), this.armorMat, this.torso, 0, 2.1, 0);
+    for (const s of [-1, 1]) {
+      M(new THREE.BoxGeometry(1.0, 0.18, 1.1), this.armorMat, this.torso, s * 1.35, 2.45, 0, 0, 0, s * -0.35);
+      M(new THREE.BoxGeometry(0.85, 0.16, 0.95), darkMat, this.torso, s * 1.45, 2.3, 0, 0, 0, s * -0.6);
+      M(new THREE.ConeGeometry(0.15, 0.9, 4), boneMat, this.torso, s * 1.6, 2.85, -0.1, -0.2, 0, s * -0.55);
+    }
+    this.head.position.y = 2.55;
+    this.torso.add(this.head);
+    M(new THREE.IcosahedronGeometry(0.44, 0), darkMat, this.head, 0, 0.18, 0.1);
+    M(new THREE.BoxGeometry(0.52, 0.05, 0.08), this.edgeMat, this.head, 0, 0.2, 0.47);
+    M(new THREE.ConeGeometry(0.26, 0.5, 5), this.armorMat, this.head, 0, -0.12, 0.36, 2.4, 0, 0);
+    // floating dark-crown halo
+    this.halo.position.y = 0.95;
+    this.head.add(this.halo);
+    M(new THREE.TorusGeometry(0.62, 0.05, 6, 32), darkMat, this.halo, 0, 0, 0, Math.PI / 2, 0, 0);
+    for (let k = 0; k < 9; k++) {
+      const a = (k / 9) * Math.PI * 2;
+      M(new THREE.ConeGeometry(0.06, 0.42 + (k % 2) * 0.22, 4), k % 3 === 0 ? this.edgeMat : darkMat, this.halo, Math.cos(a) * 0.62, 0.2, Math.sin(a) * 0.62, Math.sin(a) * 0.25, 0, -Math.cos(a) * 0.25);
+    }
+    // right arm + 5-unit crimson greatsword
+    this.armR.position.set(-1.45, 2.15, 0);
+    this.torso.add(this.armR);
+    M(new THREE.CylinderGeometry(0.28, 0.22, 1.3, 7), this.armorMat, this.armR, 0, -0.65, 0);
+    this.elbowR.position.y = -1.3;
+    this.armR.add(this.elbowR);
+    M(new THREE.IcosahedronGeometry(0.26, 0), boneMat, this.elbowR);
+    M(new THREE.CylinderGeometry(0.23, 0.3, 1.2, 7), this.armorMat, this.elbowR, 0, -0.6, 0);
+    this.wristR.position.y = -1.3;
+    this.elbowR.add(this.wristR);
+    M(new THREE.CylinderGeometry(0.09, 0.09, 1.0, 6), darkMat, this.wristR, 0, 0.1, 0);
+    M(new THREE.BoxGeometry(0.2, 0.22, 1.1), boneMat, this.wristR, 0, -0.45, 0.1);
+    M(new THREE.BoxGeometry(0.12, 5.0, 0.85), darkMat, this.wristR, 0, -3.05, 0.12);
+    M(new THREE.BoxGeometry(0.06, 5.0, 0.08), this.edgeMat, this.wristR, 0, -3.05, 0.58);
+    M(new THREE.ConeGeometry(0.42, 0.7, 4), darkMat, this.wristR, 0, -5.85, 0.12, Math.PI, Math.PI / 4, 0);
+    // left arm claw
+    this.armL.position.set(1.45, 2.15, 0);
+    this.torso.add(this.armL);
+    M(new THREE.CylinderGeometry(0.28, 0.22, 1.3, 7), this.armorMat, this.armL, 0, -0.65, 0);
+    this.elbowL.position.y = -1.3;
+    this.armL.add(this.elbowL);
+    M(new THREE.CylinderGeometry(0.23, 0.28, 1.2, 7), this.armorMat, this.elbowL, 0, -0.6, 0);
+    for (let k = -1; k <= 1; k++) M(new THREE.ConeGeometry(0.07, 0.6, 4), boneMat, this.elbowL, k * 0.14, -1.45, 0.05, Math.PI, 0, 0);
+    this.group.scale.setScalar(1.05);
+    return core;
+  }
+
+  /** ~3.0 u horned duelist: obsidian lamellar armor, amber accents, long curved blade. */
+  private buildRonin(): THREE.Object3D {
+    const M = Boss.mesh;
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x08090c, metalness: 0.6, roughness: 0.45, flatShading: true });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0x8a6a2a, metalness: 0.9, roughness: 0.3, flatShading: true });
+    const bladeMat = new THREE.MeshStandardMaterial({ color: 0x1c1f26, metalness: 0.9, roughness: 0.22 });
+    this.group.add(this.hips);
+    this.hips.position.y = this.def.hipBase;
+    M(new THREE.CylinderGeometry(0.3, 0.36, 0.3, 6), darkMat, this.hips);
+    for (let k = 0; k < 5; k++) {
+      const a = Math.PI / 2 + (k - 2) * 0.55;
+      M(new THREE.BoxGeometry(0.28, 0.55, 0.06), k === 2 ? goldMat : this.armorMat, this.hips, Math.cos(a) * 0.36, -0.3, Math.sin(a) * 0.36, 0.18, -a + Math.PI / 2, 0);
+    }
+    for (const s of [-1, 1]) {
+      const th = new THREE.Group();
+      th.position.set(s * 0.2, -0.08, 0);
+      this.hips.add(th);
+      M(new THREE.CylinderGeometry(0.15, 0.11, 0.7, 6), this.armorMat, th, 0, -0.35, 0);
+      const kn = new THREE.Group();
+      kn.position.y = -0.7;
+      th.add(kn);
+      M(new THREE.IcosahedronGeometry(0.11, 0), goldMat, kn, 0, 0, 0.05);
+      M(new THREE.CylinderGeometry(0.11, 0.08, 0.66, 6), this.armorMat, kn, 0, -0.33, 0);
+      M(new THREE.BoxGeometry(0.18, 0.1, 0.36), darkMat, kn, 0, -0.66, 0.08);
+      this.thighs.push(th);
+      this.knees.push(kn);
+    }
+    this.torso.position.y = 0.12;
+    this.hips.add(this.torso);
+    M(new THREE.CylinderGeometry(0.42, 0.28, 0.82, 6), this.armorMat, this.torso, 0, 0.42, 0);
+    M(new THREE.BoxGeometry(0.62, 0.34, 0.12), darkMat, this.torso, 0, 0.55, 0.26, -0.12, 0, 0);
+    const core = M(new THREE.OctahedronGeometry(0.12, 0), this.coreMat, this.torso, 0, 0.52, 0.34);
+    for (const s of [-1, 1]) {
+      M(new THREE.BoxGeometry(0.46, 0.08, 0.5), this.armorMat, this.torso, s * 0.52, 0.86, 0, 0, 0, s * -0.45);
+      M(new THREE.BoxGeometry(0.4, 0.07, 0.44), goldMat, this.torso, s * 0.58, 0.76, 0, 0, 0, s * -0.7);
+    }
+    this.head.position.y = 0.98;
+    this.torso.add(this.head);
+    M(new THREE.DodecahedronGeometry(0.2, 0), darkMat, this.head, 0, 0.16, 0);
+    M(new THREE.ConeGeometry(0.36, 0.14, 8, 1, true), this.armorMat, this.head, 0, 0.22, -0.02);
+    M(new THREE.BoxGeometry(0.26, 0.035, 0.05), this.edgeMat, this.head, 0, 0.16, 0.19);
+    for (const s of [-1, 1]) M(new THREE.ConeGeometry(0.035, 0.6, 4), goldMat, this.head, s * 0.16, 0.52, 0.06, 0.3, 0, s * -0.42);
+    this.armR.position.set(-0.5, 0.82, 0);
+    this.torso.add(this.armR);
+    M(new THREE.CylinderGeometry(0.1, 0.08, 0.55, 6), this.armorMat, this.armR, 0, -0.27, 0);
+    this.elbowR.position.y = -0.55;
+    this.armR.add(this.elbowR);
+    M(new THREE.CylinderGeometry(0.08, 0.09, 0.5, 6), this.armorMat, this.elbowR, 0, -0.25, 0);
+    this.wristR.position.y = -0.55;
+    this.elbowR.add(this.wristR);
+    M(new THREE.CylinderGeometry(0.04, 0.04, 0.5, 6), darkMat, this.wristR, 0, 0.1, 0);
+    M(new THREE.CylinderGeometry(0.13, 0.13, 0.03, 8), goldMat, this.wristR, 0, -0.17, 0);
+    M(new THREE.BoxGeometry(0.035, 2.0, 0.12), bladeMat, this.wristR, 0, -1.2, 0);
+    M(new THREE.BoxGeometry(0.02, 2.0, 0.02), this.edgeMat, this.wristR, 0, -1.2, 0.06);
+    this.armL.position.set(0.5, 0.82, 0);
+    this.torso.add(this.armL);
+    M(new THREE.CylinderGeometry(0.1, 0.08, 0.55, 6), this.armorMat, this.armL, 0, -0.27, 0);
+    this.elbowL.position.y = -0.55;
+    this.armL.add(this.elbowL);
+    M(new THREE.CylinderGeometry(0.08, 0.09, 0.5, 6), this.armorMat, this.elbowL, 0, -0.25, 0);
+    return core;
+  }
+
+  // ------------------------------------------------------------------ state
 
   get active(): boolean {
     return this.state !== 'hidden' && this.state !== 'dead';
@@ -254,38 +420,49 @@ export class Boss {
     return this.state === 'dying' || this.state === 'dead';
   }
   get radius(): number {
-    return R;
+    return this.def.radius;
+  }
+  get centerY(): number {
+    return this.def.centerY;
+  }
+  /** Deathblow pips still standing. */
+  get pipsLeft(): number {
+    if (this.defeated) return 0;
+    return this.def.phases - (this.phase - 1);
   }
 
   reset(): void {
     this.state = 'hidden';
     this.phase = 1;
-    this.hp = MAX_HP;
+    this.hp = this.maxHp;
     this.posture = 0;
     this.resist = -1;
-    this.platesAlive = 6;
+    this.platesBrokenPhase = 0;
     this.group.visible = false;
+    this.shadow.visible = false;
     this.reticle.visible = this.glyph.visible = this.line.visible = this.sweepRing.visible = false;
     for (const p of this.plates) p.visible = true;
   }
 
-  spawn(): void {
+  spawn(x: number, z: number): void {
     this.reset();
     this.state = 'intro';
-    this.timer = 2.2;
-    this.pos.set(0, 0, -10);
-    this.y = -5;
+    this.timer = this.def.key === 'colossus' ? 2.2 : 1.2;
+    this.pos.set(x, 0, z);
+    this.y = this.def.key === 'colossus' ? -6 : 9;
     this.group.visible = true;
-    this.cd = 1.5;
+    this.shadow.visible = true;
+    this.cd = 1.2;
     this.summonCd = 12;
     this.audio.bossRoar();
-    this.fx.ring(this.pos.x, this.pos.z, 0xff2040, 12, 1.2);
+    this.fx.ring(this.pos.x, this.pos.z, this.def.key === 'colossus' ? 0xff2040 : 0xffb347, 12, 1.2);
   }
 
   // ------------------------------------------------------------------ incoming damage
 
   applySlash(ev: SlashEvent, weapons: Weapons, host: CombatHost): number {
     if (!this.targetable || ev.id === this.lastSlash) return 0;
+    const R = this.def.radius;
     const s = STANCES[ev.stance];
     const dx = this.pos.x - ev.x;
     const dz = this.pos.z - ev.z;
@@ -299,44 +476,38 @@ export class Boss {
     this.flash = 1;
 
     if (ev.trueDamage) {
-      // Phage Severance: true damage through every shield + heavy posture + 1.5 s stagger
-      this.fx.burst(this.pos.x, 3, this.pos.z, 40, 0xffffff, 12, 0.7, 0.18);
+      this.fx.burst(this.pos.x, this.def.centerY, this.pos.z, 30, 0xffffff, 12, 0.6, 0.14, 0.5, 1.4);
       if (this.state !== 'stagger') {
         this.hp = Math.max(0, this.hp - 150);
-        this.posture += MAX_POSTURE * 0.4;
-        this.postureIdle = 0;
-        if (this.hp <= 0 || this.posture >= MAX_POSTURE) this.enterStagger(host);
+        this.addPosture(this.maxPosture * 0.4, host);
+        if (this.hp <= 0 || this.posture >= this.maxPosture) this.enterStagger(host);
         else this.stun(1.5);
       }
       return 1;
     }
-
     if (this.state === 'stagger') {
       this.hp = Math.max(1, this.hp - s.hpDmg * 0.5);
-      this.fx.spray(this.pos.x, 1.5, this.pos.z, -dx, -dz, 6, 0xff4060, 9);
+      this.fx.spray(this.pos.x, this.def.centerY * 0.6, this.pos.z, -dx, -dz, 6, 0xff6070, 9);
       return 1;
     }
-    // MRSA-Omega guards light stances while idle; Amber smashes through
     if (ev.kind === 'slash' && !s.breaksGuard && this.state === 'idle' && Math.random() < 0.35) {
-      this.posture += s.postureDmg * 0.5;
-      this.postureIdle = 0;
-      this.fx.spray(this.pos.x, 1.5, this.pos.z, -dx, -dz, 8, 0xfff2b0, 9);
+      this.addPosture(s.postureDmg * 0.5, host);
+      this.fx.spray(this.pos.x, this.def.centerY * 0.6, this.pos.z, -dx, -dz, 8, 0xfff2b0, 9);
       this.audio.guard();
-      host.floatText(this.pos.x, 4.2, this.pos.z, 'BLOCKED', '#ffe7a3', 15);
+      host.floatText(this.pos.x, this.def.topY, this.pos.z, 'BLOCKED', '#ffe7a3', 15);
       this.checkBreak(host);
       return 1;
     }
     const dmg = weapons.damageFor(ev.stance, this.resist, (ev.mul ?? 1) * (ev.kind === 'slash' && ev.combo === s.comboLen - 1 ? 1.3 : 1));
     this.hp -= dmg.hp;
-    this.posture += dmg.posture;
-    this.postureIdle = 0;
-    const sparkCol = dmg.tag === 'resisted' ? 0x8899aa : dmg.tag === 'effective' ? 0xfff27a : 0xff4060;
-    this.fx.spray(this.pos.x, 1.5, this.pos.z, -dx, -dz, 10, sparkCol, 10);
+    this.addPosture(dmg.posture, host);
+    const sparkCol = dmg.tag === 'resisted' ? 0x8899aa : dmg.tag === 'effective' ? 0xfff27a : 0xff6070;
+    this.fx.spray(this.pos.x, this.def.centerY * 0.6, this.pos.z, -dx, -dz, 10, sparkCol, 10);
     if (dmg.tag === 'resisted') {
-      host.floatText(this.pos.x, 4.2, this.pos.z, 'RESISTED', '#9aa7b8', 16);
+      host.floatText(this.pos.x, this.def.topY, this.pos.z, 'RESISTED', '#9aa7b8', 16);
       this.audio.thud();
     } else if (dmg.tag === 'effective') {
-      host.floatText(this.pos.x, 4.4, this.pos.z, 'EFFECTIVE!', '#fff27a', 18);
+      host.floatText(this.pos.x, this.def.topY + 0.2, this.pos.z, 'EFFECTIVE!', '#fff27a', 18);
       this.audio.effective();
     }
     if (this.hp <= 0) {
@@ -350,25 +521,22 @@ export class Boss {
 
   applyRadial(x: number, z: number, radius: number, hpDmg: number, postureDmg: number, host: CombatHost): void {
     if (!this.targetable || this.state === 'stagger') return;
-    if (Math.hypot(this.pos.x - x, this.pos.z - z) > radius + R) return;
+    if (Math.hypot(this.pos.x - x, this.pos.z - z) > radius + this.def.radius) return;
     this.hp = Math.max(0, this.hp - hpDmg);
-    this.posture += postureDmg;
-    this.postureIdle = 0;
+    this.addPosture(postureDmg, host);
     this.flash = 1;
     if (this.hp <= 0) this.enterStagger(host);
     else this.checkBreak(host);
   }
 
-  /** Reflected spore-bolt hit test. */
   boltHit(x: number, z: number, host: CombatHost): boolean {
     if (!this.targetable) return false;
-    if (Math.hypot(this.pos.x - x, this.pos.z - z) > R + 0.35) return false;
-    this.fx.burst(x, 1.5, z, 18, 0xffd34d, 9, 0.45, 0.14);
+    if (Math.hypot(this.pos.x - x, this.pos.z - z) > this.def.radius + 0.35) return false;
+    this.fx.burst(x, 1.5, z, 14, 0xffd34d, 9, 0.4, 0.12, 0.5, 1.6);
     this.applyRadial(this.pos.x, this.pos.z, 0, 35, 55, host);
     return true;
   }
 
-  /** Interrupt whatever the boss is doing with a short non-deathblow stun. */
   stun(seconds: number): void {
     if (!this.targetable || this.state === 'stagger') return;
     this.sweepRing.visible = false;
@@ -379,8 +547,31 @@ export class Boss {
     this.cd = Math.max(this.cd, 0.6);
   }
 
+  /** Posture gain + plates shattering off at 1/3 and 2/3 of the bar (3rd falls on the Deathblow). */
+  private addPosture(v: number, host: CombatHost): void {
+    this.posture = Math.min(this.maxPosture, this.posture + v);
+    this.postureIdle = 0;
+    if (!this.plates.length) return;
+    const perPhase = this.plates.length / this.def.phases;
+    const want = Math.min(perPhase - 1, Math.floor((this.posture / this.maxPosture) * perPhase));
+    while (this.platesBrokenPhase < want) {
+      this.platesBrokenPhase++;
+      this.shatterPlate();
+      host.shake(0.25);
+    }
+  }
+
+  private shatterPlate(): void {
+    const p = this.plates.find((pl) => pl.visible);
+    if (!p) return;
+    p.visible = false;
+    p.getWorldPosition(this.tmpV);
+    this.fx.burst(this.tmpV.x, this.tmpV.y, this.tmpV.z, 22, 0xff6070, 10, 0.8, 0.14, 0.4, 1.6);
+    this.audio.thud();
+  }
+
   private checkBreak(host: CombatHost): boolean {
-    if (this.posture >= MAX_POSTURE) {
+    if (this.posture >= this.maxPosture) {
       this.enterStagger(host);
       return true;
     }
@@ -390,46 +581,46 @@ export class Boss {
   private enterStagger(host: CombatHost): void {
     this.state = 'stagger';
     this.timer = 4.2;
-    this.posture = MAX_POSTURE;
+    this.posture = this.maxPosture;
     this.vx = this.vz = 0;
     this.sweepRing.visible = false;
-    this.fx.burst(this.pos.x, 2, this.pos.z, 40, 0xff2040, 10, 0.8, 0.2);
-    host.floatText(this.pos.x, 5, this.pos.z, 'POSTURE BROKEN — DEATHBLOW!', '#ff4060', 20);
+    this.fx.burst(this.pos.x, this.def.centerY, this.pos.z, 30, 0xff2040, 10, 0.7, 0.16, 0.5, 1.6);
+    host.floatText(this.pos.x, this.def.topY + 0.4, this.pos.z, 'POSTURE BROKEN — DEATHBLOW!', '#ff4060', 20);
     host.shake(0.5);
   }
 
   canDeathblow(px: number, pz: number, range: number): boolean {
-    return this.state === 'stagger' && Math.hypot(this.pos.x - px, this.pos.z - pz) - R <= range;
+    return this.state === 'stagger' && Math.hypot(this.pos.x - px, this.pos.z - pz) - this.def.radius <= range;
   }
 
-  /** Lysis Deathblow: breaks a phase node. */
+  /** Lysis Deathblow: consumes one phase pip. */
   deathblow(host: CombatHost, swarm: SwarmManager): 'phase' | 'dead' {
-    this.fx.burst(this.pos.x, 2, this.pos.z, 120, 0xff2040, 20, 1.1, 0.28);
-    this.fx.burst(this.pos.x, 2, this.pos.z, 60, 0xffd34d, 14, 0.9, 0.18);
-    this.fx.ring(this.pos.x, this.pos.z, 0xff3050, 16, 0.9);
-    // shatter 3 plates per phase node
-    let broken = 0;
-    for (const p of this.plates) {
-      if (p.visible && broken < 3) {
-        p.visible = false;
-        broken++;
-        const wp = p.getWorldPosition(new THREE.Vector3());
-        this.fx.burst(wp.x, wp.y, wp.z, 20, 0xff8090, 10, 0.8, 0.16);
-      }
+    const c = this.def.key === 'colossus' ? 0xff2040 : 0xffb347;
+    this.fx.burst(this.pos.x, this.def.centerY, this.pos.z, 90, c, 18, 1.0, 0.22, 0.5, 1.8);
+    this.fx.spray(this.pos.x, this.def.centerY, this.pos.z, 1, 0, 30, 0xffd34d, 16);
+    this.fx.ring(this.pos.x, this.pos.z, c, 14, 0.9);
+    // remaining plates of this phase shatter
+    const perPhase = this.plates.length / this.def.phases;
+    while (this.plates.length && this.platesBrokenPhase < perPhase) {
+      this.platesBrokenPhase++;
+      this.shatterPlate();
     }
-    this.platesAlive -= broken;
-    if (this.phase === 1) {
-      this.phase = 2;
+    if (this.phase < this.def.phases) {
+      this.phase++;
+      this.platesBrokenPhase = 0;
       this.state = 'phasebreak';
       this.timer = 2.2;
-      this.hp = MAX_HP;
+      this.hp = this.maxHp;
       this.posture = 0;
       this.audio.bossRoar();
-      swarm.applyRadial(this.pos.x, this.pos.z, 9, 40, 60, host);
+      this.fx.wall(this.pos.x, this.pos.z, 0xff2040, 12, 0.8, 1.6);
+      swarm.applyRadial(this.pos.x, this.pos.z, 10, 40, 60, host, 16);
+      host.knockPlayer(this.pos.x, this.pos.z, 16);
+      host.shake(1.0);
       return 'phase';
     }
     this.state = 'dying';
-    this.timer = 2.4;
+    this.timer = this.def.key === 'colossus' ? 2.4 : 1.4;
     this.hp = 0;
     return 'dead';
   }
@@ -438,15 +629,15 @@ export class Boss {
 
   update(dt: number, player: Player, weapons: Weapons, host: CombatHost, swarm: SwarmManager, camera: THREE.Camera): void {
     if (this.state === 'hidden' || this.state === 'dead') return;
+    const def = this.def;
+    const R = def.radius;
     this.time += dt;
     this.lastDt = dt;
     this.flash = Math.max(0, this.flash - dt * 5);
     this.postureIdle += dt;
     const f = this.phase === 2 ? 1.25 : 1;
-    const px = player.pos.x;
-    const pz = player.pos.z;
-    const dx = px - this.pos.x;
-    const dz = pz - this.pos.z;
+    const dx = player.pos.x - this.pos.x;
+    const dz = player.pos.z - this.pos.z;
     const dist = Math.hypot(dx, dz) || 1e-3;
     const ux = dx / dist;
     const uz = dz / dist;
@@ -455,54 +646,64 @@ export class Boss {
     let direct = false;
     let faceTarget = true;
 
-    // AMR mutation: boss adapts to the over-used stance after a short delay
-    const dom = weapons.mutationsEnabled ? weapons.dominantResist() : -1;
-    if (dom !== this.resist) {
-      this.mutateT += dt;
-      if (this.mutateT > 1.6) {
-        this.resist = dom;
-        this.mutateT = 0;
-        if (dom >= 0) {
-          this.fx.burst(this.pos.x, 2, this.pos.z, 30, STANCE_COLORS[dom], 8, 0.7, 0.14);
-          host.floatText(this.pos.x, 5.2, this.pos.z, `MUTATED: ${STANCES[dom].short} RESIST`, '#ffffff', 16);
-          this.audio.mutate();
-        }
+    // AMR: Phase 2 Colossus wears a rotating resistance aura that forces stance switches;
+    // otherwise the boss adapts to the over-used stance after a short delay.
+    if (def.key === 'colossus' && this.phase === 2 && this.targetable) {
+      this.auraT -= dt;
+      if (this.auraT <= 0) {
+        this.auraT = 6;
+        const next = this.resist < 0 ? Math.floor(Math.random() * 3) : (this.resist + 1) % 3;
+        this.setResist(next, host);
       }
     } else {
-      this.mutateT = 0;
+      const dom = weapons.mutationsEnabled ? weapons.dominantResist() : -1;
+      if (dom !== this.resist) {
+        this.mutateT += dt;
+        if (this.mutateT > 1.6) {
+          this.mutateT = 0;
+          this.setResist(dom, host);
+        }
+      } else {
+        this.mutateT = 0;
+      }
     }
 
     this.timer -= dt;
     switch (this.state) {
       case 'intro': {
-        this.y = Math.min(0, -5 + (1 - Math.max(0, this.timer) / 2.2) * 5.5);
-        faceTarget = true;
+        const k = 1 - Math.max(0, this.timer) / (def.key === 'colossus' ? 2.2 : 1.2);
+        this.y = def.key === 'colossus' ? Math.min(0, -6 + k * 6.5) : Math.max(0, 9 * (1 - k * k));
         if (this.timer <= 0) {
           this.y = 0;
           this.state = 'idle';
+          if (def.key === 'vanguard') {
+            this.fx.ring(this.pos.x, this.pos.z, 0xffb347, 6, 0.5);
+            host.shake(0.6);
+            this.audio.slam();
+          }
         }
         break;
       }
       case 'idle': {
         this.cd -= dt;
         this.summonCd -= dt;
-        // approach to striking distance, orbit slightly
-        const want = dist > 4.2 ? 1 : dist < 3 ? -0.6 : 0;
-        const speed = 3.8 * f;
-        tvx = (ux * want + -uz * 0.25) * speed;
-        tvz = (uz * want + ux * 0.25) * speed;
-        if (this.summonCd <= 0 && swarm.alive < 40) {
+        const want = dist > R + 2.0 ? 1 : dist < R + 0.8 ? -0.6 : 0;
+        const speed = def.speed * f;
+        tvx = (ux * want + -uz * 0.3) * speed;
+        tvz = (uz * want + ux * 0.3) * speed;
+        if (def.hasSummon && this.summonCd <= 0 && swarm.alive < 40) {
           this.state = 'summon';
           this.timer = 1.0;
           this.summonCd = this.phase === 2 ? 10 : 13;
           this.audio.bossRoar();
         } else if (this.cd <= 0 && !player.dead) {
           const r = Math.random();
-          if (dist < 6.5) {
-            if (r < 0.55) this.startCombo();
-            else if (r < 0.8) this.startPerilous('sweep_windup', host);
+          const close = dist < R + 4.3;
+          if (close) {
+            if (r < 0.58) this.startCombo();
+            else if (def.hasSweep && r < 0.8) this.startPerilous('sweep_windup', host);
             else this.startPerilous('thrust_windup', host);
-          } else if (r < 0.6) {
+          } else if (r < 0.55) {
             this.startPerilous('thrust_windup', host);
           } else {
             this.cd = 0.4;
@@ -511,8 +712,8 @@ export class Boss {
         break;
       }
       case 'combo_windup': {
-        tvx = -ux * 1.5;
-        tvz = -uz * 1.5;
+        tvx = -ux * 1.2;
+        tvz = -uz * 1.2;
         if (this.timer <= 0) {
           this.state = 'combo_strike';
           this.timer = 0.2;
@@ -524,15 +725,15 @@ export class Boss {
       }
       case 'combo_strike': {
         direct = true;
-        tvx = this.ldx * 14;
-        tvz = this.ldz * 14;
+        tvx = this.ldx * def.lunge;
+        tvz = this.ldz * def.lunge;
         faceTarget = false;
         if (!this.resolved && this.timer <= 0.13) {
           this.resolved = true;
-          const heavy = this.comboIdx === 2;
-          this.fx.ring(this.pos.x + this.ldx * 2.5, this.pos.z + this.ldz * 2.5, 0xffd890, heavy ? 3.4 : 2.2, 0.25);
-          if (dist < R + 2.6) {
-            const o = host.incoming('normal', this.pos.x, this.pos.z, heavy ? 22 : 14, heavy ? 32 : 20);
+          const heavy = this.comboIdx === this.comboLen - 1;
+          this.fx.ring(this.pos.x + this.ldx * R * 1.2, this.pos.z + this.ldz * R * 1.2, 0xffd890, heavy ? 3.2 : 2.0, 0.22);
+          if (dist < def.reach) {
+            const o = host.incoming('normal', this.pos.x, this.pos.z, def.dmg[heavy ? 1 : 0], def.pdmg[heavy ? 1 : 0]);
             this.react(o, host, heavy);
           }
         }
@@ -541,8 +742,7 @@ export class Boss {
             this.comboLeft--;
             this.comboIdx++;
             this.state = 'combo_windup';
-            // clang ... clang ...... CLANG — the heavy overhead is deliberately delayed
-            this.timer = COMBO_WINDUP[Math.min(2, this.comboIdx)] * (this.phase === 2 ? 0.9 : 1);
+            this.timer = this.windups()[Math.min(this.comboLen - 1, this.comboIdx)];
             this.audio.windup();
           } else {
             this.toRecover(0.6);
@@ -565,7 +765,7 @@ export class Boss {
         }
         if (this.timer <= 0) {
           this.state = 'thrust';
-          this.timer = 0.45;
+          this.timer = def.key === 'colossus' ? 0.45 : 0.35;
           this.resolved = false;
         }
         break;
@@ -577,7 +777,7 @@ export class Boss {
         tvz = this.ldz * 32;
         if (!this.resolved && dist < R + 0.9) {
           this.resolved = true;
-          const o = host.incoming('thrust', this.pos.x, this.pos.z, 28, 30);
+          const o = host.incoming('thrust', this.pos.x, this.pos.z, 26, 30);
           this.react(o, host, false);
         }
         if (this.state === 'thrust' && this.timer <= 0) this.toRecover(0.8);
@@ -631,8 +831,8 @@ export class Boss {
         tvx = tvz = 0;
         faceTarget = false;
         if (this.timer <= 0) {
-          this.posture = MAX_POSTURE * 0.5;
-          if (this.hp <= 0) this.hp = MAX_HP * 0.2;
+          this.posture = this.maxPosture * 0.5;
+          if (this.hp <= 0) this.hp = this.maxHp * 0.2;
           this.state = 'idle';
           this.cd = 0.6;
         }
@@ -643,21 +843,24 @@ export class Boss {
         if (this.timer <= 0) {
           this.state = 'idle';
           this.cd = 1;
+          this.auraT = 0; // Phase 2 aura starts rotating immediately
         }
         break;
       }
       case 'dying': {
         tvx = tvz = 0;
         faceTarget = false;
-        if (Math.random() < dt * 14) {
-          this.fx.burst(this.pos.x + (Math.random() - 0.5) * 4, 1 + Math.random() * 3, this.pos.z + (Math.random() - 0.5) * 4, 16, Math.random() < 0.5 ? 0xff2040 : 0xffd34d, 10, 0.7, 0.18);
+        if (Math.random() < dt * 12) {
+          const s = def.radius * 1.6;
+          this.fx.burst(this.pos.x + (Math.random() - 0.5) * s, 0.5 + Math.random() * def.centerY, this.pos.z + (Math.random() - 0.5) * s, 12, Math.random() < 0.5 ? 0xff2040 : 0xffd34d, 9, 0.6, 0.14, 0.5, 1.6);
         }
         if (this.timer <= 0) {
           this.state = 'dead';
           this.group.visible = false;
-          this.fx.burst(this.pos.x, 2, this.pos.z, 160, 0xff2040, 24, 1.3, 0.3);
-          this.fx.ring(this.pos.x, this.pos.z, 0xffd34d, 22, 1.2);
-          host.shake(1.2);
+          this.shadow.visible = false;
+          this.fx.burst(this.pos.x, def.centerY * 0.7, this.pos.z, 120, def.key === 'colossus' ? 0xff2040 : 0xffb347, 22, 1.2, 0.24, 0.5, 1.8);
+          this.fx.ring(this.pos.x, this.pos.z, 0xffd34d, 20, 1.2);
+          host.shake(def.key === 'colossus' ? 1.2 : 0.6);
           this.audio.deathblow();
           this.reticle.visible = this.glyph.visible = this.line.visible = false;
           return;
@@ -668,18 +871,18 @@ export class Boss {
         break;
     }
 
-    // shrinking gold parry cue on the cleaver 0.45 s before each combo blow lands
+    // shrinking gold parry cue on the blade 0.45 s before each combo blow lands
     let tti = Infinity;
     if (this.state === 'combo_windup') tti = this.timer + 0.07;
     else if (this.state === 'combo_strike' && !this.resolved) tti = this.timer - 0.13;
     if (tti <= 0.5) {
       this.wristR.getWorldPosition(this.cueP);
-      this.fx.cue(this.cueP.x, this.cueP.y, this.cueP.z, tti, this.comboIdx === 2 ? 2.6 : 2.0);
+      const heavy = this.comboIdx === this.comboLen - 1;
+      this.fx.cue(this.cueP.x, this.cueP.y, this.cueP.z, tti, (def.key === 'colossus' ? 2.0 : 1.2) * (heavy ? 1.25 : 1));
     }
 
-    // posture regen (slower when wounded)
     if (this.postureIdle > 2 && this.state !== 'stagger' && this.posture > 0) {
-      this.posture = Math.max(0, this.posture - dt * 20 * (0.3 + 0.7 * (this.hp / MAX_HP)));
+      this.posture = Math.max(0, this.posture - dt * (def.key === 'colossus' ? 20 : 14) * (0.3 + 0.7 * (this.hp / this.maxHp)));
     }
 
     if (direct) {
@@ -698,24 +901,37 @@ export class Boss {
       this.pos.x *= maxR / r;
       this.pos.z *= maxR / r;
     }
-    // shove the player out of the body
     const pd = Math.hypot(player.pos.x - this.pos.x, player.pos.z - this.pos.z);
     if (pd < R + 0.6 && pd > 1e-4) {
       const push = R + 0.6 - pd;
       player.pos.x += ((player.pos.x - this.pos.x) / pd) * push;
       player.pos.z += ((player.pos.z - this.pos.z) / pd) * push;
     }
-    if (faceTarget) this.yaw += angleDiff(this.yaw, Math.atan2(ux, uz)) * Math.min(1, dt * 6);
+    if (faceTarget) this.yaw += angleDiff(this.yaw, Math.atan2(ux, uz)) * Math.min(1, dt * (def.key === 'vanguard' ? 9 : 6));
 
     this.render(camera);
   }
 
-  /** Rhythmic 3-hit sword combo: right slash -> 0.55 s -> left slash -> 0.7 s -> heavy overhead cleave. */
+  private setResist(next: number, host: CombatHost): void {
+    this.resist = next;
+    if (next >= 0) {
+      this.fx.burst(this.pos.x, this.def.centerY, this.pos.z, 24, STANCE_COLORS[next], 8, 0.6, 0.12, 0.5, 1.4);
+      host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, `MUTATED: ${STANCES[next].short} RESIST`, '#ffffff', 16);
+      this.audio.mutate();
+    }
+  }
+
+  private windups(): readonly number[] {
+    return this.phase === 2 ? this.def.combo2 : this.def.combo1;
+  }
+
   private startCombo(): void {
-    this.comboLeft = 2;
+    const w = this.windups();
+    this.comboLen = w.length;
+    this.comboLeft = w.length - 1;
     this.comboIdx = 0;
     this.state = 'combo_windup';
-    this.timer = COMBO_WINDUP[0] * (this.phase === 2 ? 0.9 : 1);
+    this.timer = w[0];
     this.audio.windup();
   }
 
@@ -723,7 +939,7 @@ export class Boss {
     this.state = s;
     this.timer = 0.55;
     this.audio.perilous();
-    host.floatText(this.pos.x, 5.4, this.pos.z, s === 'thrust_windup' ? '☣ PERILOUS THRUST — MIKIRI!' : '☣ PERILOUS SWEEP — JUMP!', '#ff2a4a', 18);
+    host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, s === 'thrust_windup' ? '☣ PERILOUS THRUST — MIKIRI!' : '☣ PERILOUS SWEEP — JUMP!', '#ff2a4a', 18);
     if (s === 'sweep_windup') {
       this.sweepRing.visible = true;
       this.sweepR = 0;
@@ -733,108 +949,110 @@ export class Boss {
   private toRecover(t: number): void {
     this.state = 'recover';
     this.timer = t;
-    this.cd = (this.phase === 2 ? 0.6 : 1.0) + Math.random() * 0.8;
+    this.cd = (this.phase === 2 ? 0.6 : this.def.key === 'vanguard' ? 0.7 : 1.0) + Math.random() * 0.8;
   }
 
   private react(o: Outcome, host: CombatHost, finalHit: boolean): void {
     if (o === 'deflect') {
-      this.posture += finalHit ? 42 : 28;
-      this.postureIdle = 0;
+      this.addPosture(finalHit ? 42 : 28, host);
       this.flash = 1;
       if (this.checkBreak(host)) return;
       if (finalHit) {
-        // deflecting the heavy cleave rocks the colossus back for 0.5 s
         this.toRecover(0.5);
         this.vx = -this.ldx * 7;
         this.vz = -this.ldz * 7;
       }
     } else if (o === 'guard') {
-      this.posture += 4;
+      this.addPosture(4, host);
     } else if (o === 'mikiri') {
-      this.posture += MAX_POSTURE * 0.35;
-      this.postureIdle = 0;
+      this.addPosture(this.maxPosture * 0.35, host);
       this.vx = this.vz = 0;
-      host.floatText(this.pos.x, 4.8, this.pos.z, 'MIKIRI COUNTER', '#7ff8ff', 24);
+      host.floatText(this.pos.x, this.def.topY, this.pos.z, 'MIKIRI COUNTER', '#7ff8ff', 24);
       if (!this.checkBreak(host)) this.toRecover(1.4);
     }
   }
 
   // ------------------------------------------------------------------ visuals
 
-  /** Procedural pose for every attack state; telegraphs are readable from third person. */
+  /** Weighted poses: coiled shoulder-twist wind-ups, snapping strikes, braced recoils. */
   private animateRig(dt: number, t: number): void {
     const damp = (cur: number, target: number, rate: number) => cur + (target - cur) * (1 - Math.exp(-rate * dt));
+    const base = this.def.hipBase;
     const speed = Math.hypot(this.vx, this.vz);
     const walking = speed > 0.4 && (this.state === 'idle' || this.state === 'recover');
-    this.stride += dt * (walking ? 1.2 + speed * 0.5 : 0);
+    this.stride += dt * (walking ? 1.3 + speed * 0.55 : 0);
     const s = Math.sin(this.stride);
 
-    // defaults: cleaver hanging forward-down, slow menacing sway
-    let hipY = 2.3 + (walking ? Math.abs(s) * 0.12 : Math.sin(t * 1.6) * 0.05);
-    let lean = 0.08;
-    let twist = 0;
-    let ax = -0.25;
-    let ay = 0.15;
+    let hip = walking ? 0.96 + Math.abs(s) * 0.02 : 0.97 + Math.sin(t * 1.6) * 0.008; // knees softly bent
+    let lean = 0.14;
+    let twist = walking ? s * 0.08 : 0;
+    let ax = -0.35;
+    let ay = 0.2;
     let az = 0;
-    let el = -0.55;
-    let wr = -0.5;
-    let lx = walking ? -s * 0.4 : 0.05;
-    let lz = -0.15;
-    let lel = -0.4;
-    let thA = walking ? s * 0.45 : 0;
-    let rate = 8;
-    // combo hit 0 = right slash, 1 = left (backhand) slash, 2 = delayed heavy overhead cleave
-    const hit = Math.min(2, this.comboIdx);
+    let el = -0.75;
+    let wr = -0.55;
+    let lx = walking ? -s * 0.35 : -0.25;
+    let lz = -0.12;
+    let lel = -0.6;
+    let thA = walking ? s * 0.5 : -0.12;
+    let kneeBase = 0.22;
+    let rate = 9;
+    const heavyIdx = this.comboLen - 1;
+    const hit = this.comboIdx >= heavyIdx ? 2 : this.comboIdx % 2; // 0 right, 1 left, 2 overhead
 
     switch (this.state) {
-      case 'combo_windup':
-        rate = 16;
-        lean = -0.15;
+      case 'combo_windup': {
+        rate = 14;
+        lean = -0.1;
         lx = -0.9;
+        hip = 0.93;
         if (hit === 0) {
           ax = -1.55;
-          ay = 1.45; // cocked far to the right
-          el = -0.3;
-          wr = -0.1;
-          twist = 0.5;
+          ay = 1.5;
+          el = -0.35;
+          wr = -0.12;
+          twist = 0.6;
         } else if (hit === 1) {
           ax = -1.6;
-          ay = -1.35; // carried across to the left for the backhand
-          el = -0.45;
-          wr = -0.1;
-          twist = -0.55;
+          ay = -1.4;
+          el = -0.5;
+          wr = -0.12;
+          twist = -0.6;
         } else {
-          ax = -3.0; // cleaver raised high overhead, held... held...
+          ax = -3.0;
           ay = 0.05;
-          el = -0.25;
+          el = -0.3;
           wr = -0.15;
           lean = -0.3;
-          hipY = 2.45;
+          hip = 1.03;
           lx = -2.6;
         }
         break;
+      }
       case 'combo_strike': {
-        rate = 45;
-        lean = 0.35;
+        rate = 48;
+        lean = 0.38;
+        hip = 0.9;
+        thA = 0.45;
         if (hit === 0) {
           ax = -1.45;
-          ay = -1.35;
+          ay = -1.4;
           el = -0.1;
           wr = 0;
-          twist = -0.5;
+          twist = -0.55;
         } else if (hit === 1) {
           ax = -1.45;
-          ay = 1.3;
+          ay = 1.35;
           el = -0.1;
           wr = 0;
-          twist = 0.5;
+          twist = 0.55;
         } else {
           ax = -0.35;
           ay = 0;
           el = -0.05;
           wr = -0.1;
-          lean = 0.6;
-          hipY = 2.0;
+          lean = 0.62;
+          hip = 0.82;
         }
         break;
       }
@@ -844,9 +1062,10 @@ export class Boss {
         ay = 1.0;
         el = -1.7;
         wr = -0.2;
-        twist = 0.55;
-        lean = -0.1;
+        twist = 0.6;
+        lean = -0.05;
         lx = -1.4;
+        hip = 0.9;
         break;
       case 'thrust':
         rate = 40;
@@ -854,29 +1073,29 @@ export class Boss {
         ay = -0.05;
         el = 0;
         wr = 0;
-        lean = 0.45;
-        twist = -0.2;
-        thA = 0.6;
+        lean = 0.5;
+        twist = -0.25;
+        thA = 0.7;
+        hip = 0.86;
         break;
       case 'sweep_windup':
         rate = 14;
-        hipY = 1.75;
+        hip = 0.74;
         ax = -1.4;
-        ay = 1.75;
+        ay = 1.8;
         el = -0.2;
         wr = 0;
-        twist = 0.7;
-        lean = 0.25;
+        twist = 0.75;
+        lean = 0.3;
         thA = -0.5;
         break;
       case 'sweep':
         rate = 30;
-        hipY = 1.85;
+        hip = 0.77;
         ax = -1.5;
         ay = 0;
         el = 0;
         wr = 0;
-        // full 360° spin with the cleaver held flat
         twist = (1 - Math.max(0, this.timer) / 0.5) * -Math.PI * 2;
         break;
       case 'summon':
@@ -888,15 +1107,25 @@ export class Boss {
         el = lel = 0;
         lean = -0.3;
         break;
+      case 'recover':
+        if (this.flash > 0.3) {
+          // deflected: clean recoil
+          lean = -0.35;
+          ax = -2.2;
+          ay = 0.9;
+          rate = 20;
+        }
+        break;
       case 'stagger':
         rate = 6;
-        hipY = 1.45;
-        lean = 0.7;
+        hip = 0.6;
+        lean = 0.75;
         ax = 0.25;
         el = -0.2;
         wr = -0.3;
         lx = 0.25;
         thA = -1.1;
+        kneeBase = 1.0;
         break;
       case 'phasebreak':
         rate = 8;
@@ -908,109 +1137,124 @@ export class Boss {
         break;
       case 'dying':
         rate = 2;
-        hipY = 0.9;
+        hip = 0.38;
         lean = 1.1;
         ax = 0.4;
         lx = 0.4;
         thA = -1.3;
+        kneeBase = 1.1;
+        break;
+      case 'intro':
+        if (this.def.key === 'vanguard') {
+          ax = -2.4;
+          lx = -2.2;
+          thA = -0.9;
+          kneeBase = 1.4;
+        }
         break;
       default:
         break;
     }
 
-    this.hips.position.y = damp(this.hips.position.y, hipY, 6);
+    this.hips.position.y = damp(this.hips.position.y, base * hip, 7);
     this.torso.rotation.x = damp(this.torso.rotation.x, lean, rate * 0.6);
-    // sweep twist is driven directly so the spin is exact
     this.torso.rotation.y = this.state === 'sweep' ? twist : damp(this.torso.rotation.y, twist, rate * 0.6);
-    // poses authored with +y/+z toward the character's right; right is local -X, so mirror
+    this.hips.rotation.y = damp(this.hips.rotation.y, this.state === 'sweep' ? 0 : twist * 0.35, rate * 0.5);
+    // poses are authored "toward the character's right = +"; right is local -X, so mirror y/z
     this.armR.rotation.set(damp(this.armR.rotation.x, ax, rate), damp(this.armR.rotation.y, -ay, rate), damp(this.armR.rotation.z, -az, rate), 'YXZ');
     this.elbowR.rotation.x = damp(this.elbowR.rotation.x, el, rate);
     this.wristR.rotation.x = damp(this.wristR.rotation.x, wr, rate);
     this.armL.rotation.set(damp(this.armL.rotation.x, lx, rate * 0.7), 0, damp(this.armL.rotation.z, -lz, rate * 0.7), 'YXZ');
     this.elbowL.rotation.x = damp(this.elbowL.rotation.x, lel, rate * 0.7);
-    this.thighs[0].rotation.x = damp(this.thighs[0].rotation.x, this.state === 'stagger' || this.state === 'dying' ? thA : -thA, 8);
+    const stag = this.state === 'stagger' || this.state === 'dying';
+    this.thighs[0].rotation.x = damp(this.thighs[0].rotation.x, stag ? thA : -thA, 8);
     this.thighs[1].rotation.x = damp(this.thighs[1].rotation.x, thA, 8);
-    const kneel = this.state === 'stagger' || this.state === 'dying' || this.state === 'sweep_windup' || this.state === 'sweep';
-    this.knees[0].rotation.x = damp(this.knees[0].rotation.x, kneel ? 1.0 : walking ? Math.max(0, -s) * 0.6 : 0.05, 8);
-    this.knees[1].rotation.x = damp(this.knees[1].rotation.x, kneel ? 1.0 : walking ? Math.max(0, s) * 0.6 : 0.05, 8);
-    this.head.rotation.x = damp(this.head.rotation.x, this.state === 'phasebreak' || this.state === 'summon' ? -0.5 : 0.1, 6);
+    const kneel = stag || this.state === 'sweep_windup' || this.state === 'sweep';
+    this.knees[0].rotation.x = damp(this.knees[0].rotation.x, kneel ? 1.0 : kneeBase + (walking ? Math.max(0, -s) * 0.7 : 0), 9);
+    this.knees[1].rotation.x = damp(this.knees[1].rotation.x, kneel ? 1.0 : kneeBase + (walking ? Math.max(0, s) * 0.7 : 0), 9);
+    this.head.rotation.x = damp(this.head.rotation.x, this.state === 'phasebreak' || this.state === 'summon' ? -0.5 : 0.05, 6);
   }
 
   private render(camera: THREE.Camera): void {
     const t = this.time;
     const dt = this.lastDt;
+    const def = this.def;
     this.group.position.set(this.pos.x, this.y, this.pos.z);
     this.group.rotation.y = this.yaw;
-    const pulse = 1 + Math.sin(t * (this.phase === 2 ? 5 : 3)) * 0.06;
-    this.core.scale.setScalar(pulse * (this.state === 'combo_windup' ? 1.15 : 1));
+    this.core.scale.setScalar(1 + Math.sin(t * (this.phase === 2 ? 5 : 3)) * 0.06);
     this.core.rotation.y += dt * 0.8;
+    this.halo.rotation.y += dt * (this.phase === 2 ? 1.2 : 0.5);
     this.animateRig(dt, t);
+    this.shadow.position.set(this.pos.x, 0.025, this.pos.z);
+    (this.shadow.material as THREE.MeshBasicMaterial).opacity = 0.55 * Math.max(0, 1 - Math.abs(this.y) / 8);
 
-    // core color: crimson -> telegraph white-gold / perilous red / stagger dim
-    this.col.setRGB(1.0, 0.12, 0.24);
+    // telegraph colour on the blade edge + core: gold glint = deflect, red = perilous
+    const peril = this.state === 'thrust_windup' || this.state === 'sweep_windup' || this.state === 'thrust';
+    let edge = 1.2;
+    this.col.setHex(def.key === 'colossus' ? 0xff1a30 : 0xffb347);
     if (this.state === 'combo_windup') {
-      const k = 0.6 + 0.4 * Math.sin(t * 30);
-      this.col.setRGB(1.6 * k + 0.6, 1.3 * k + 0.3, 0.5 * k);
-    } else if (this.state === 'thrust_windup' || this.state === 'sweep_windup' || this.state === 'thrust') {
-      this.col.setRGB(2.4 + Math.sin(t * 28) * 0.6, 0.05, 0.1);
+      this.col.setRGB(1.0, 0.82, 0.4);
+      edge = 1.6 + 0.6 * Math.sin(t * 30);
+    } else if (peril) {
+      this.col.setRGB(1.0, 0.05, 0.1);
+      edge = 2.0 + 0.5 * Math.sin(t * 28);
     } else if (this.state === 'stagger') {
-      this.col.setRGB(0.35, 0.03, 0.08);
+      edge = 0.35;
     }
-    this.coreMat.color.copy(this.col).multiplyScalar(1.6);
-    // the cleaver edge carries the telegraph: white-gold = deflect it, red = perilous
-    this.bladeMat.color.copy(this.col).multiplyScalar(this.state === 'combo_windup' ? 2.2 : 1.8);
-    this.armorMat.emissive.setRGB(this.flash * 0.8, this.flash * 0.8, this.flash * 0.8);
+    this.edgeMat.emissive.copy(this.col);
+    this.edgeMat.emissiveIntensity = edge;
+    this.coreMat.emissiveIntensity = this.state === 'stagger' ? 0.4 : 1.3 + 0.3 * Math.sin(t * 3);
+    this.armorMat.emissive.setRGB(this.flash * 0.5, this.flash * 0.5, this.flash * 0.5);
 
-    // plates orbit
+    // plates orbit (shattered plates stay hidden)
     const spin = t * (this.phase === 2 ? 1.6 : 0.9);
-    const pr = R + 0.9 + (this.state === 'combo_windup' ? -0.3 : 0) + (this.state === 'stagger' ? 0.8 : 0);
-    this.plateRing.position.y = this.state === 'stagger' ? 2.2 : 3.4;
-    for (let i = 0; i < 6; i++) {
-      const a = spin + (i / 6) * Math.PI * 2;
+    const pr = def.radius + 1.0 + (this.state === 'combo_windup' ? -0.3 : 0) + (this.state === 'stagger' ? 0.8 : 0);
+    this.plateRing.position.y = this.state === 'stagger' ? 2.4 : 3.6;
+    for (let i = 0; i < this.plates.length; i++) {
+      const a = spin + (i / this.plates.length) * Math.PI * 2;
       const p = this.plates[i];
       p.position.set(Math.cos(a) * pr, Math.sin(t * 2 + i) * 0.5, Math.sin(a) * pr);
       p.rotation.set(0, -a + Math.PI / 2, Math.sin(t + i) * 0.2);
     }
-    if (this.resist >= 0) this.plateMat.color.setHex(STANCE_COLORS[this.resist]).multiplyScalar(0.4);
-    else this.plateMat.color.setRGB(0.45, 0.08, 0.14);
+    this.plateMat.emissive.setHex(this.resist >= 0 ? STANCE_COLORS[this.resist] : 0x000000);
+    this.plateMat.emissiveIntensity = 0.35;
 
     this.aura.visible = this.resist >= 0;
     if (this.resist >= 0) {
-      this.auraMat.color.setHex(STANCE_COLORS[this.resist]).multiplyScalar(0.35 + 0.12 * Math.sin(t * 4));
+      this.auraMat.color.setHex(STANCE_COLORS[this.resist]).multiplyScalar(0.7);
       this.aura.rotation.y = -t * 0.6;
     }
-    this.light.intensity = this.state === 'thrust_windup' || this.state === 'sweep_windup' ? 40 : 14;
+    this.light.intensity = peril ? 26 : 10;
 
-    // reticle
     this.reticle.visible = this.state === 'stagger';
     if (this.reticle.visible) {
-      this.reticle.position.set(this.pos.x, 4.4, this.pos.z);
+      this.reticle.position.set(this.pos.x, def.centerY + 0.8, this.pos.z);
       this.reticle.quaternion.copy(camera.quaternion);
-      this.reticle.scale.setScalar((this.deathblowCandidate ? 2.2 : 1.7) * (1 + 0.1 * Math.sin(t * 10)));
+      this.reticle.scale.setScalar((this.deathblowCandidate ? 1.5 : 1.15) * (def.radius * 0.6 + 0.4) * (1 + 0.1 * Math.sin(t * 10)));
     }
 
-    const peril = this.state === 'thrust_windup' || this.state === 'sweep_windup';
-    this.glyph.visible = peril;
-    if (peril) {
-      this.glyph.position.set(this.pos.x, 7.2, this.pos.z);
-      this.glyph.scale.setScalar(2.6 + 0.3 * Math.sin(t * 22));
+    const showGlyph = this.state === 'thrust_windup' || this.state === 'sweep_windup';
+    this.glyph.visible = showGlyph;
+    if (showGlyph) {
+      this.glyph.position.set(this.pos.x, def.topY + 1.2, this.pos.z);
+      this.glyph.scale.setScalar(2.2 + 0.25 * Math.sin(t * 22));
     }
     this.line.visible = this.state === 'thrust_windup';
     if (this.line.visible) {
       this.line.position.set(this.pos.x, 0.1, this.pos.z);
       this.line.rotation.y = Math.atan2(this.ldx, this.ldz);
       this.line.scale.set(1, 1, 16);
-      this.lineMat.opacity = 0.55 + 0.45 * Math.sin(t * 30);
+      this.lineMat.opacity = 0.45 + 0.35 * Math.sin(t * 30);
     }
     if (this.state === 'sweep_windup') {
       this.sweepRing.position.set(this.pos.x, 0.12, this.pos.z);
       const k = 1 - Math.max(0, this.timer) / 0.55;
       this.sweepRing.scale.setScalar(SWEEP_RADIUS * (0.15 + 0.1 * k));
-      this.sweepMat.opacity = 0.4 + 0.4 * Math.sin(t * 30);
+      this.sweepMat.opacity = 0.35 + 0.35 * Math.sin(t * 30);
     } else if (this.state === 'sweep') {
       this.sweepRing.position.set(this.pos.x, 0.12, this.pos.z);
       this.sweepRing.scale.setScalar(Math.max(0.5, this.sweepR));
-      this.sweepMat.opacity = 1;
+      this.sweepMat.opacity = 0.9;
     }
   }
 }

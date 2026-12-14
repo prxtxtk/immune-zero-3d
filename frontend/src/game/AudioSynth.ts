@@ -218,6 +218,9 @@ export class AudioSynth {
     this.fm(1320 * j, 1.414, 2600, 0.7, 0.16);
     this.fm(2480 * j, 2.76, 3400, 0.45, 0.09);
     this.fm(3950 * j, 1.19, 1800, 0.3, 0.05);
+    // clean high ringing tail: two slightly detuned inharmonic partials that hang in the air
+    this.tone(2637 * j, 1.3, 'sine', 0.045, 2630 * j, 0.01, 0.002);
+    this.tone(3520 * j * 1.003, 1.0, 'sine', 0.03, 3515 * j, 0.01, 0.002);
     this.noise(0.03, 0.6, 'highpass', 6500, 6500, 0.7);
     this.noise(0.06, 0.25, 'bandpass', 3000, 1500, 3);
     this.tone(230, 0.14, 'triangle', 0.22, 110);

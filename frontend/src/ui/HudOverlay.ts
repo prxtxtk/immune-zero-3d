@@ -30,7 +30,18 @@ export interface HudState {
   severanceReady: boolean;
   muted: boolean;
   volume: number;
-  boss: { visible: boolean; hp: number; maxHp: number; posture: number; maxPosture: number; phase: number; resist: number };
+  boss: {
+    visible: boolean;
+    name: string;
+    key: string;
+    hp: number;
+    maxHp: number;
+    posture: number;
+    maxPosture: number;
+    pips: number;
+    pipsLeft: number;
+    resist: number;
+  };
 }
 
 const FLOAT_POOL = 36;
@@ -71,6 +82,9 @@ export class HudOverlay {
   private readonly bossPostR: HTMLElement;
   private readonly bossNodes: HTMLElement[] = [];
   private readonly bossResist: HTMLElement;
+  private readonly bossName: HTMLElement;
+  private readonly goldPulse: HTMLElement;
+  private goldT = 0;
   private readonly bannerEl: HTMLElement;
   private readonly bannerTitle: HTMLElement;
   private readonly bannerSub: HTMLElement;
@@ -103,6 +117,7 @@ export class HudOverlay {
     root.innerHTML = '';
 
     this.vignette = el('div', 'absolute inset-0 vignette-hurt opacity-0 transition-opacity duration-150', root);
+    this.goldPulse = el('div', 'absolute inset-0 vignette-gold opacity-0', root);
     this.floatLayer = el('div', 'absolute inset-0 overflow-hidden', root);
     this.crosshair = el(
       'div',
@@ -129,20 +144,21 @@ export class HudOverlay {
     this.timeText = el('div', 'text-3xl font-black tabular-nums text-white drop-shadow-[0_0_8px_rgba(34,230,255,0.6)]', top);
     this.scoreText = el('div', 'text-sm tabular-nums text-amber-200/90 font-semibold', top);
 
-    // --- boss bar
-    this.bossWrap = el('div', 'absolute top-28 left-1/2 -translate-x-1/2 w-[min(640px,80vw)] hidden', root);
-    const bossHead = el('div', 'flex items-baseline justify-between mb-1', this.bossWrap);
-    el('div', 'text-sm tracking-[0.3em] font-bold text-rose-300 drop-shadow-[0_0_6px_#ff2a4a]', bossHead, 'MRSA-Ω — OMEGA STRAIN');
-    const nodes = el('div', 'flex gap-1.5 items-center', bossHead);
-    this.bossResist = el('div', 'text-[10px] tracking-widest mr-2 font-bold', nodes);
-    for (let i = 0; i < 2; i++) this.bossNodes.push(el('div', 'w-3 h-3 rotate-45 border border-rose-300', nodes));
-    const bhp = el('div', 'bar-track h-2.5 rounded-sm', this.bossWrap);
-    this.bossHp = el('div', 'bar-fill bg-gradient-to-r from-rose-600 to-rose-400 shadow-[0_0_10px_#ff2a4a]', bhp);
-    const bpost = el('div', 'relative h-2 mt-1.5 mx-auto w-2/3 flex', this.bossWrap);
+    // --- Sekiro boss HUD: nameplate, Deathblow pips, HP bar, prominent posture bar
+    this.bossWrap = el('div', 'absolute top-24 left-1/2 -translate-x-1/2 w-[min(620px,78vw)] hidden text-center', root);
+    const plate = el('div', 'flex items-center justify-center gap-3 mb-1.5', this.bossWrap);
+    const pipBox = el('div', 'flex gap-2 items-center', plate);
+    for (let i = 0; i < 2; i++) this.bossNodes.push(el('div', 'boss-pip', pipBox));
+    this.bossName = el('div', 'text-[15px] font-black tracking-[0.32em] text-rose-100 boss-name', plate, '');
+    this.bossResist = el('div', 'text-[10px] tracking-widest font-bold min-w-[90px] text-left', plate);
+    const bhp = el('div', 'bar-track h-1.5 rounded-sm mx-auto w-[86%]', this.bossWrap);
+    this.bossHp = el('div', 'bar-fill bg-gradient-to-r from-rose-700 to-rose-400', bhp);
+    const bpost = el('div', 'relative h-3 mt-1.5 mx-auto w-full flex', this.bossWrap);
     const bpl = el('div', 'bar-track flex-1 h-full flex justify-end rounded-l-sm', bpost);
     const bpr = el('div', 'bar-track flex-1 h-full rounded-r-sm', bpost);
-    this.bossPostL = el('div', 'h-full bg-gradient-to-l from-orange-300 to-red-500', bpl);
-    this.bossPostR = el('div', 'h-full bg-gradient-to-r from-orange-300 to-red-500', bpr);
+    this.bossPostL = el('div', 'h-full bg-gradient-to-l from-yellow-200 via-orange-400 to-red-600', bpl);
+    this.bossPostR = el('div', 'h-full bg-gradient-to-r from-yellow-200 via-orange-400 to-red-600', bpr);
+    el('div', 'absolute left-1/2 -translate-x-1/2 -top-1 w-1 h-5 bg-white/85 rounded', bpost);
 
     // --- bottom-center cluster: [R] | posture + Bio-Resolve | [C]
     const cluster = el('div', 'absolute bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-4 z-10', root);
@@ -292,14 +308,28 @@ export class HudOverlay {
     const b = s.boss;
     this.bossWrap.classList.toggle('hidden', !b.visible);
     if (b.visible) {
-      this.set('bhp', this.bossHp, `${(b.hp / b.maxHp) * 100}%`, 'width');
-      const bp = `${Math.min(100, (b.posture / b.maxPosture) * 100)}%`;
+      this.set('bname', this.bossName, b.name);
+      this.bossName.style.color = b.key === 'vanguard' ? '#ffd9a0' : '#ffd0d6';
+      this.set('bhp', this.bossHp, `${((b.hp / b.maxHp) * 100).toFixed(1)}%`, 'width');
+      const bp = `${Math.min(100, (b.posture / b.maxPosture) * 100).toFixed(1)}%`;
       this.set('bpl', this.bossPostL, bp, 'width');
       this.set('bpr', this.bossPostR, bp, 'width');
+      // Deathblow pips: one per phase; lit = still standing, shattered = lysed
       for (let i = 0; i < 2; i++) {
-        const filled = i >= b.phase - 1;
-        this.bossNodes[i].style.background = filled ? '#ff2a4a' : 'transparent';
-        this.bossNodes[i].style.boxShadow = filled ? '0 0 8px #ff2a4a' : 'none';
+        const pip = this.bossNodes[i];
+        const exists = i < b.pips;
+        const lit = i < b.pipsLeft;
+        const key = `${exists}:${lit}`;
+        if (this.last.get(`pip-b${i}`) === key) continue;
+        const wasLit = this.last.get(`pip-b${i}`) === 'true:true';
+        this.last.set(`pip-b${i}`, key);
+        pip.style.display = exists ? '' : 'none';
+        pip.classList.toggle('lit', lit);
+        if (wasLit && !lit) {
+          pip.classList.remove('shatter');
+          void pip.offsetWidth;
+          pip.classList.add('shatter');
+        }
       }
       this.set('bres', this.bossResist, b.resist >= 0 ? `${STANCES[b.resist].short} RESISTANT` : '');
       this.bossResist.style.color = b.resist >= 0 ? STANCE_CSS[b.resist] : '';
@@ -356,6 +386,10 @@ export class HudOverlay {
       this.hurtT -= dt;
       this.vignette.style.opacity = String(Math.max(0, this.hurtT / 0.35));
     }
+    if (this.goldT > 0) {
+      this.goldT -= dt;
+      this.goldPulse.style.opacity = String(Math.max(0, this.goldT / 0.28) * 0.85);
+    }
 
     // floating texts
     const w = this.root.clientWidth;
@@ -407,6 +441,10 @@ export class HudOverlay {
     this.hurtT = 0.35;
   }
 
+  /** Subtle gold screen-edge pulse on a perfect deflect. */
+  deflectPulse(): void {
+    this.goldT = 0.28;
+  }
   showStart(onStart: () => void): void {
     this.modal.classList.remove('hidden');
     this.modal.innerHTML = `

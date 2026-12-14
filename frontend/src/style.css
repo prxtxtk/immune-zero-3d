@@ -85,6 +85,51 @@ canvas {
   }
 }
 
+/* Perfect-deflect gold screen-edge pulse */
+.vignette-gold {
+  background: radial-gradient(ellipse at center, transparent 62%, rgba(255, 200, 80, 0.38) 100%);
+  pointer-events: none;
+}
+
+/* Sekiro boss HUD */
+.boss-name {
+  text-shadow: 0 0 10px rgba(255, 40, 70, 0.55), 0 2px 2px rgba(0, 0, 0, 0.9);
+}
+
+.boss-pip {
+  width: 13px;
+  height: 13px;
+  transform: rotate(45deg);
+  border: 1.5px solid rgba(255, 90, 110, 0.75);
+  background: transparent;
+  transition: background 120ms, box-shadow 120ms;
+}
+
+.boss-pip.lit {
+  background: #ff2a4a;
+  box-shadow: 0 0 10px #ff2a4a, inset 0 0 4px rgba(255, 220, 220, 0.6);
+}
+
+.boss-pip.shatter {
+  animation: pipShatter 650ms ease-out;
+}
+
+@keyframes pipShatter {
+  0% {
+    transform: rotate(45deg) scale(1.9);
+    background: #ffffff;
+    box-shadow: 0 0 22px #ff2a4a;
+  }
+  35% {
+    transform: rotate(80deg) scale(0.6);
+    opacity: 0.4;
+  }
+  100% {
+    transform: rotate(45deg) scale(1);
+    opacity: 1;
+  }
+}
+
 .vignette-hurt {
   background: radial-gradient(ellipse at center, transparent 55%, rgba(255, 30, 60, 0.45) 100%);
 }

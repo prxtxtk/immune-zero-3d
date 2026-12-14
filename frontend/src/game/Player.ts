@@ -100,7 +100,6 @@ export class Player {
   onSeveranceRequest: () => boolean = () => false;
 
   readonly model: PlayerModel;
-  private readonly shadow: THREE.Mesh;
   private readonly light: THREE.PointLight;
   private readonly ghosts: THREE.Mesh[] = [];
   private readonly ghostT = new Float32Array(3);
@@ -114,14 +113,6 @@ export class Player {
     this.light.position.set(0, 3.2, -0.6);
     this.model.root.add(this.light);
 
-    // blob shadow stays on the ground while jumping
-    this.shadow = new THREE.Mesh(
-      new THREE.CircleGeometry(0.6, 24),
-      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.5, depthWrite: false }),
-    );
-    this.shadow.rotation.x = -Math.PI / 2;
-    this.shadow.position.y = 0.03;
-    scene.add(this.shadow);
 
     // dash afterimages
     const ghostGeo = new THREE.CapsuleGeometry(0.32, 1.2, 3, 8);
@@ -560,8 +551,9 @@ export class Player {
     this.light.intensity = 9 + (this.hurtT > 0 ? 30 : 0) + this.parryFlash * 25;
     this.light.color.setHex(this.hurtT > 0 ? 0xff3355 : this.parryFlash > 0.5 ? 0xffd34d : 0x40e8ff);
 
-    this.shadow.position.set(this.pos.x, 0.03, this.pos.z);
-    this.shadow.scale.setScalar(1 - Math.min(0.6, this.y / 4));
+    // contact shadow + stance ring stay on the ground while jumping
+    m.ground.position.set(this.pos.x, 0, this.pos.z);
+    m.ground.scale.setScalar(1 - Math.min(0.6, this.y / 4));
 
     for (let i = 0; i < 3; i++) {
       const g = this.ghosts[i];

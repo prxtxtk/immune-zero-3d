@@ -4,6 +4,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 /**
  * Procedural character models — zero external assets.
  * Convention: +Z is "forward", y = 0 is the ground, `rotation.y = yaw` faces (sin yaw, cos yaw).
+ * Arm/hip/torso poses are authored "toward the character's right = +"; the right side is local -X,
+ * so every Y/Z rotation is applied mirrored (negated).
  */
 
 // ------------------------------------------------------------------ shared helpers
@@ -43,54 +45,59 @@ function merge(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
   return g;
 }
 
-/** Vertex-colour tiers: dark chitin barely takes the instance tint; GLOW parts take it fully (and bloom). */
-const CHITIN: RGB = [0.13, 0.05, 0.1];
-const MID: RGB = [0.38, 0.16, 0.28];
+/** Vertex-colour tiers: dark chitin barely takes the instance tint; EDGE/GLOW parts take more of it. */
+const CHITIN: RGB = [0.1, 0.04, 0.07];
+const PLATE: RGB = [0.22, 0.1, 0.16];
+const EDGE: RGB = [0.55, 0.42, 0.42];
 const GLOW: RGB = [1, 1, 1];
 
 // ------------------------------------------------------------------ instanced swarm geometries
 
-/** Hunched spiked bio-stalker with twin forward scythes, ~1.7 units tall. */
+/** Armored mantis stalker (~1.7 u): low thorax, wedge head with optic slit, twin raptorial scythes. */
 export function buildSwarmerGeometry(): THREE.BufferGeometry {
   const P: THREE.BufferGeometry[] = [];
-  // hunched torso
-  P.push(part(new THREE.IcosahedronGeometry(0.5, 1), CHITIN, mtx(0, 1.0, 0, 0.45, 0, 0, 0.9, 0.72, 1.35)));
-  // glowing core
-  P.push(part(new THREE.IcosahedronGeometry(0.2, 0), GLOW, mtx(0, 0.92, 0.38)));
-  // head (cone pointing forward) + optic slit
-  P.push(part(new THREE.ConeGeometry(0.22, 0.62, 5), MID, mtx(0, 1.18, 0.82, Math.PI / 2 + 0.25, 0, 0)));
-  P.push(part(new THREE.BoxGeometry(0.34, 0.05, 0.05), GLOW, mtx(0, 1.26, 0.72, 0.25, 0, 0)));
-  // dorsal spikes
-  for (let k = 0; k < 4; k++) {
-    P.push(part(new THREE.ConeGeometry(0.09, 0.5 - k * 0.06, 4), k === 0 ? MID : CHITIN, mtx(0, 1.42 - k * 0.06, 0.2 - k * 0.28, -0.45, 0, 0)));
-  }
-  // twin scythe blades sweeping forward-down from the shoulders
+  // abdomen (behind, low) + armored thorax (forward, raised)
+  P.push(part(new THREE.IcosahedronGeometry(0.42, 1), CHITIN, mtx(0, 0.72, -0.45, -0.25, 0, 0, 0.78, 0.6, 1.35)));
+  P.push(part(new THREE.CylinderGeometry(0.2, 0.3, 0.8, 6), PLATE, mtx(0, 0.95, 0.1, 1.05, 0, 0)));
+  for (let k = 0; k < 3; k++) P.push(part(new THREE.BoxGeometry(0.42 - k * 0.06, 0.06, 0.22), CHITIN, mtx(0, 0.9 - k * 0.06, -0.25 - k * 0.24, -0.3, 0, 0)));
+  // wedge head + mandibles + optic slit
+  P.push(part(new THREE.ConeGeometry(0.2, 0.5, 4), PLATE, mtx(0, 1.32, 0.52, Math.PI / 2 + 0.35, Math.PI / 4, 0, 1, 1, 0.75)));
+  P.push(part(new THREE.BoxGeometry(0.3, 0.035, 0.04), GLOW, mtx(0, 1.38, 0.5, 0.35, 0, 0)));
   for (const s of [-1, 1]) {
-    P.push(part(new THREE.ConeGeometry(0.1, 1.25, 3), GLOW, mtx(s * 0.45, 1.12, 0.55, 2.05, 0, s * -0.25, 1, 1, 0.3)));
-    P.push(part(new THREE.IcosahedronGeometry(0.13, 0), CHITIN, mtx(s * 0.42, 1.2, 0.25)));
+    P.push(part(new THREE.ConeGeometry(0.03, 0.22, 3), EDGE, mtx(s * 0.08, 1.18, 0.74, 2.2, 0, s * 0.3)));
+    P.push(part(new THREE.ConeGeometry(0.025, 0.45, 3), CHITIN, mtx(s * 0.1, 1.6, 0.35, -0.5, 0, s * -0.4))); // antennae
   }
-  // four spindly legs
+  // twin raptorial scythes: coxa + femur + edge blade (the edge takes the gold glint on wind-up)
+  for (const s of [-1, 1]) {
+    P.push(part(new THREE.CylinderGeometry(0.06, 0.05, 0.45, 5), PLATE, mtx(s * 0.24, 1.15, 0.42, 0.9, 0, s * -0.35)));
+    P.push(part(new THREE.BoxGeometry(0.05, 0.85, 0.12), CHITIN, mtx(s * 0.34, 1.12, 0.78, 2.35, 0, s * -0.15)));
+    P.push(part(new THREE.BoxGeometry(0.02, 0.85, 0.035), EDGE, mtx(s * 0.34, 1.07, 0.84, 2.35, 0, s * -0.15)));
+    P.push(part(new THREE.ConeGeometry(0.05, 0.25, 3), EDGE, mtx(s * 0.34, 0.75, 1.03, 2.9, 0, 0)));
+  }
+  // four stalking legs (bent)
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
-      P.push(part(new THREE.ConeGeometry(0.07, 1.05, 4), CHITIN, mtx(sx * 0.38, 0.5, sz * 0.3, Math.PI + sz * 0.25, 0, sx * -0.35)));
+      P.push(part(new THREE.CylinderGeometry(0.045, 0.035, 0.55, 4), CHITIN, mtx(sx * 0.34, 0.75, sz * 0.25 - 0.15, 0, 0, sx * -1.0)));
+      P.push(part(new THREE.ConeGeometry(0.04, 0.62, 4), CHITIN, mtx(sx * 0.6, 0.33, sz * 0.25 - 0.15, Math.PI + sz * 0.15, 0, sx * 0.25)));
     }
   }
   return merge(P);
 }
 
-/** Bulbous spore-launcher sac on three stalks, ~1.7 units tall. */
+/** Bulbous spore-launcher sac on three stalks (~1.7 u). Toxin rings are a separate instanced mesh. */
 export function buildShooterGeometry(): THREE.BufferGeometry {
   const P: THREE.BufferGeometry[] = [];
-  P.push(part(new THREE.IcosahedronGeometry(0.62, 1), MID, mtx(0, 1.15, 0, 0, 0, 0, 1, 1.12, 1)));
-  P.push(part(new THREE.CylinderGeometry(0.2, 0.26, 0.32, 8), GLOW, mtx(0, 1.2, 0.58, Math.PI / 2, 0, 0)));
+  P.push(part(new THREE.IcosahedronGeometry(0.6, 1), PLATE, mtx(0, 1.15, 0, 0, 0, 0, 1, 1.12, 1)));
+  P.push(part(new THREE.CylinderGeometry(0.18, 0.26, 0.32, 8), EDGE, mtx(0, 1.2, 0.56, Math.PI / 2, 0, 0)));
+  P.push(part(new THREE.CylinderGeometry(0.1, 0.1, 0.05, 8), GLOW, mtx(0, 1.2, 0.73, Math.PI / 2, 0, 0)));
   for (let k = 0; k < 7; k++) {
     const a = (k / 7) * Math.PI * 2;
-    P.push(part(new THREE.IcosahedronGeometry(0.11, 0), GLOW, mtx(Math.cos(a) * 0.55, 1.45 + Math.sin(k * 2.1) * 0.2, Math.sin(a) * 0.55 - 0.1)));
+    P.push(part(new THREE.IcosahedronGeometry(0.09, 0), EDGE, mtx(Math.cos(a) * 0.54, 1.45 + Math.sin(k * 2.1) * 0.2, Math.sin(a) * 0.54 - 0.1)));
   }
   P.push(part(new THREE.ConeGeometry(0.12, 0.45, 5), CHITIN, mtx(0, 1.85, -0.05)));
   for (let k = 0; k < 3; k++) {
     const a = (k / 3) * Math.PI * 2 + 0.5;
-    P.push(part(new THREE.ConeGeometry(0.09, 0.9, 4), CHITIN, mtx(Math.cos(a) * 0.32, 0.42, Math.sin(a) * 0.32, Math.PI + Math.sin(a) * 0.35, 0, -Math.cos(a) * 0.35)));
+    P.push(part(new THREE.ConeGeometry(0.08, 0.9, 4), CHITIN, mtx(Math.cos(a) * 0.32, 0.42, Math.sin(a) * 0.32, Math.PI + Math.sin(a) * 0.35, 0, -Math.cos(a) * 0.35)));
   }
   return merge(P);
 }
@@ -99,38 +106,40 @@ export function buildShooterGeometry(): THREE.BufferGeometry {
 export function buildEliteGeometry(): THREE.BufferGeometry {
   const P: THREE.BufferGeometry[] = [];
   P.push(part(new THREE.CylinderGeometry(0.45, 0.3, 0.85, 6), CHITIN, mtx(0, 1.6, 0)));
-  P.push(part(new THREE.IcosahedronGeometry(0.17, 0), GLOW, mtx(0, 1.7, 0.33)));
-  P.push(part(new THREE.DodecahedronGeometry(0.26, 0), MID, mtx(0, 2.2, 0.05)));
+  P.push(part(new THREE.IcosahedronGeometry(0.15, 0), GLOW, mtx(0, 1.7, 0.33)));
+  P.push(part(new THREE.DodecahedronGeometry(0.26, 0), PLATE, mtx(0, 2.2, 0.05)));
   for (const s of [-1, 1]) {
-    P.push(part(new THREE.ConeGeometry(0.06, 0.55, 4), MID, mtx(s * 0.2, 2.5, 0, 0, 0, s * -0.6)));
+    P.push(part(new THREE.ConeGeometry(0.06, 0.55, 4), PLATE, mtx(s * 0.2, 2.5, 0, 0, 0, s * -0.6)));
     P.push(part(new THREE.BoxGeometry(0.18, 1.1, 0.2), CHITIN, mtx(s * 0.22, 0.6, 0, 0, 0, s * 0.08)));
   }
-  P.push(part(new THREE.BoxGeometry(0.08, 1.6, 0.2), GLOW, mtx(-0.65, 1.5, 0.6, 0.9, 0, 0)));
+  P.push(part(new THREE.BoxGeometry(0.08, 1.6, 0.2), EDGE, mtx(-0.65, 1.5, 0.6, 0.9, 0, 0)));
   return merge(P);
 }
 
 // ------------------------------------------------------------------ blade-ribbon trail
 
-const TRAIL_N = 28;
+const TRAIL_N = 10;
 
-/** Ribbon swept between a blade's base and tip over the last N frames. Additive: black = invisible. */
+/**
+ * Sleek translucent ribbon swept between a blade's base and tip over the last few frames.
+ * Normal blending with per-vertex alpha (max 0.32) so it reads as a fast, muted smear — never a flash.
+ */
 export class BladeTrail {
   readonly mesh: THREE.Mesh;
   private readonly pos: Float32Array;
   private readonly col: Float32Array;
-  private readonly base: Float32Array = new Float32Array(TRAIL_N * 3);
-  private readonly tip: Float32Array = new Float32Array(TRAIL_N * 3);
-  private readonly power: Float32Array = new Float32Array(TRAIL_N);
+  private readonly base = new Float32Array(TRAIL_N * 3);
+  private readonly tip = new Float32Array(TRAIL_N * 3);
+  private readonly power = new Float32Array(TRAIL_N);
   private readonly geo: THREE.BufferGeometry;
   private primed = false;
 
-  constructor(scene: THREE.Scene, width = 1) {
-    void width;
+  constructor(scene: THREE.Scene) {
     this.geo = new THREE.BufferGeometry();
     this.pos = new Float32Array(TRAIL_N * 2 * 3);
-    this.col = new Float32Array(TRAIL_N * 2 * 3);
+    this.col = new Float32Array(TRAIL_N * 2 * 4);
     this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
-    this.geo.setAttribute('color', new THREE.BufferAttribute(this.col, 3).setUsage(THREE.DynamicDrawUsage));
+    this.geo.setAttribute('color', new THREE.BufferAttribute(this.col, 4).setUsage(THREE.DynamicDrawUsage));
     const idx: number[] = [];
     for (let i = 0; i < TRAIL_N - 1; i++) {
       const a = i * 2;
@@ -139,16 +148,10 @@ export class BladeTrail {
     this.geo.setIndex(idx);
     this.mesh = new THREE.Mesh(
       this.geo,
-      new THREE.MeshBasicMaterial({
-        vertexColors: true,
-        transparent: true,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        toneMapped: false,
-      }),
+      new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.NormalBlending }),
     );
     this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 5;
     scene.add(this.mesh);
   }
 
@@ -179,14 +182,17 @@ export class BladeTrail {
       this.pos[o + 3] = this.tip[i * 3];
       this.pos[o + 4] = this.tip[i * 3 + 1];
       this.pos[o + 5] = this.tip[i * 3 + 2];
-      const k = this.power[i] * (1 - i / TRAIL_N);
-      const kb = k * 0.15;
-      this.col[o] = color.r * kb;
-      this.col[o + 1] = color.g * kb;
-      this.col[o + 2] = color.b * kb;
-      this.col[o + 3] = color.r * k;
-      this.col[o + 4] = color.g * k;
-      this.col[o + 5] = color.b * k;
+      const fade = this.power[i] * Math.pow(1 - i / TRAIL_N, 1.6);
+      const c = i * 8;
+      // tapered: transparent near the hilt, 0.32 at the tip
+      this.col[c] = color.r;
+      this.col[c + 1] = color.g;
+      this.col[c + 2] = color.b;
+      this.col[c + 3] = 0.04 * fade;
+      this.col[c + 4] = color.r;
+      this.col[c + 5] = color.g;
+      this.col[c + 6] = color.b;
+      this.col[c + 7] = 0.32 * fade;
     }
     (this.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (this.geo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
@@ -200,61 +206,99 @@ export class BladeTrail {
   }
 }
 
-// ------------------------------------------------------------------ pose helpers
+// ------------------------------------------------------------------ full-body pose
 
-export interface ArmPose {
-  x: number;
-  y: number;
-  z: number;
-  /** wrist pitch / roll (sword angle relative to the forearm) */
-  wx: number;
-  wz: number;
+/** Full-body pose, all angles authored "toward the character's right = +". */
+interface BodyPose {
+  hipY: number; // offset from standing height
+  hipYaw: number;
+  torsoPitch: number;
+  torsoYaw: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  re: number;
+  rwx: number;
+  rwz: number;
+  lx: number;
+  ly: number;
+  lz: number;
+  le: number;
 }
 
-function lerpPose(out: ArmPose, a: ArmPose, b: ArmPose, k: number): ArmPose {
-  out.x = a.x + (b.x - a.x) * k;
-  out.y = a.y + (b.y - a.y) * k;
-  out.z = a.z + (b.z - a.z) * k;
-  out.wx = a.wx + (b.wx - a.wx) * k;
-  out.wz = a.wz + (b.wz - a.wz) * k;
+const P = (p: Partial<BodyPose>): BodyPose => ({
+  hipY: -0.07,
+  hipYaw: 0,
+  torsoPitch: 0.21,
+  torsoYaw: 0,
+  rx: -0.55,
+  ry: -0.48,
+  rz: 0,
+  re: -0.95,
+  rwx: -0.7,
+  rwz: 0.15,
+  lx: -0.6,
+  ly: 0.58,
+  lz: 0,
+  le: -1.05,
+  ...p,
+});
+
+const KEYS: (keyof BodyPose)[] = ['hipY', 'hipYaw', 'torsoPitch', 'torsoYaw', 'rx', 'ry', 'rz', 're', 'rwx', 'rwz', 'lx', 'ly', 'lz', 'le'];
+
+function lerpBody(out: BodyPose, a: BodyPose, b: BodyPose, k: number): BodyPose {
+  for (const key of KEYS) out[key] = a[key] + (b[key] - a[key]) * k;
   return out;
 }
 
-function easeOutCubic(k: number): number {
-  return 1 - Math.pow(1 - k, 3);
-}
+const easeOutQuad = (k: number) => 1 - (1 - k) * (1 - k);
+const easeOutCubic = (k: number) => 1 - Math.pow(1 - k, 3);
+const easeInOutCubic = (k: number) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
 
 function damp(cur: number, target: number, rate: number, dt: number): number {
   return cur + (target - cur) * (1 - Math.exp(-rate * dt));
 }
 
-const POSE_IDLE: ArmPose = { x: -0.4, y: 0.2, z: 0.15, wx: -0.62, wz: 0 };
-const POSE_RUN: ArmPose = { x: 0.35, y: 0.25, z: 0.2, wx: -0.5, wz: 0 };
-// blade held diagonally across the chest (up-left), hand in front of the right breast
-const POSE_GUARD: ArmPose = { x: -1.2, y: 0.25, z: 0, wx: -1.4, wz: -0.9 };
-// slash A: high right -> low left diagonal
-const SLASH_A0: ArmPose = { x: -2.55, y: 1.05, z: 0.35, wx: -0.35, wz: 0 };
-const SLASH_A1: ArmPose = { x: -0.85, y: -1.35, z: -0.2, wx: -0.2, wz: 0 };
-// slash B: reverse upward cleave, low left -> high right
-const SLASH_B0: ArmPose = { x: -0.55, y: -1.1, z: 0, wx: -0.2, wz: 0 };
-const SLASH_B1: ArmPose = { x: -2.75, y: 0.95, z: 0.25, wx: -0.45, wz: 0 };
-// slash C: heavy horizontal finisher, wound far right, carried through to the left with a body twist
-const SLASH_C0: ArmPose = { x: -1.5, y: 1.55, z: 0.1, wx: -0.1, wz: 0 };
-const SLASH_C1: ArmPose = { x: -1.6, y: -1.7, z: -0.1, wx: -0.05, wz: 0 };
-// abilities
-const POSE_WHIRL: ArmPose = { x: -1.55, y: 0.35, z: 0, wx: -0.05, wz: 0 };
-const POSE_ULT_RAISE: ArmPose = { x: -3.05, y: 0.1, z: 0, wx: -0.05, wz: 0 };
-const POSE_SHOCK: ArmPose = { x: -0.9, y: 0.7, z: 0.4, wx: -0.9, wz: 0 };
+/** Low two-handed chudan: knees bent ~15°, torso pitched ~12°, blade pointing at the opponent's throat. */
+const CHUDAN = P({});
+const RUN = P({ hipY: -0.05, torsoPitch: 0.32, rx: -0.3, ry: -0.15, re: -0.75, rwx: -0.85, lx: -0.2, ly: 0.05, le: -0.9 });
+/** Braced diagonal blade-catch. */
+const GUARD = P({ hipY: -0.13, torsoPitch: 0.14, torsoYaw: -0.25, rx: -1.15, ry: 0.2, re: -0.25, rwx: -1.15, rwz: -0.9, lx: -1.25, ly: 0.55, le: -1.15 });
+// slash keyframes: [coil, strike, follow] — the hips/torso drive the swing
+const SLASH: BodyPose[][] = [
+  // A: high-right -> low-left diagonal
+  [
+    P({ hipYaw: 0.35, torsoYaw: 0.4, torsoPitch: 0.1, rx: -2.55, ry: 0.9, rz: 0.3, re: -0.55, rwx: -0.35, lx: -1.6, ly: 0.6, le: -1.3 }),
+    P({ hipYaw: -0.3, torsoYaw: -0.4, torsoPitch: 0.34, hipY: -0.15, rx: -0.95, ry: -1.2, rz: -0.2, re: -0.12, rwx: -0.15, lx: -0.4, ly: -0.2, le: -0.5 }),
+    P({ hipYaw: -0.45, torsoYaw: -0.6, torsoPitch: 0.38, hipY: -0.16, rx: -0.65, ry: -1.55, rz: -0.25, re: -0.2, rwx: -0.25, lx: -0.25, ly: -0.4, le: -0.4 }),
+  ],
+  // B: reverse upward cleave, low-left -> high-right
+  [
+    P({ hipYaw: -0.4, torsoYaw: -0.45, torsoPitch: 0.32, hipY: -0.15, rx: -0.55, ry: -1.15, re: -0.25, rwx: -0.2, lx: -0.5, ly: -0.1, le: -0.8 }),
+    P({ hipYaw: 0.3, torsoYaw: 0.4, torsoPitch: 0.05, rx: -2.6, ry: 0.9, rz: 0.2, re: -0.1, rwx: -0.4, lx: -1.0, ly: 0.7, le: -0.7 }),
+    P({ hipYaw: 0.42, torsoYaw: 0.55, torsoPitch: -0.02, rx: -2.85, ry: 1.15, rz: 0.25, re: -0.15, rwx: -0.5, lx: -0.8, ly: 0.8, le: -0.8 }),
+  ],
+  // C: heavy horizontal, wound far right -> carried through to the left
+  [
+    P({ hipYaw: 0.6, torsoYaw: 0.65, torsoPitch: 0.18, hipY: -0.12, rx: -1.45, ry: 1.55, rz: 0.1, re: -0.6, rwx: -0.15, lx: -1.3, ly: 0.9, le: -1.2 }),
+    P({ hipYaw: -0.5, torsoYaw: -0.55, torsoPitch: 0.26, hipY: -0.17, rx: -1.55, ry: -1.35, rz: -0.1, re: -0.05, rwx: -0.05, lx: -0.6, ly: -0.6, le: -0.3 }),
+    P({ hipYaw: -0.75, torsoYaw: -0.85, torsoPitch: 0.3, hipY: -0.18, rx: -1.5, ry: -1.85, rz: -0.1, re: -0.1, rwx: -0.1, lx: -0.4, ly: -0.8, le: -0.3 }),
+  ],
+];
+const WHIRL = P({ torsoPitch: 0.15, rx: -1.55, ry: 0.35, re: -0.05, rwx: -0.05, lx: -1.3, ly: -0.9, le: -0.3 });
+const ULT_RAISE = P({ hipY: -0.04, torsoPitch: -0.05, rx: -3.05, ry: -0.15, re: -0.1, rwx: -0.05, lx: -2.7, ly: 0.35, le: -0.5 });
+const SHOCK = P({ torsoPitch: 0.25, torsoYaw: 0.25, rx: -0.6, ry: 0.6, re: -0.9, rwx: -0.9, lx: -1.55, ly: 0.2, le: 0 });
+
+/** Slash phase split (anticipation / snap / follow-through ≈ 0.09 / 0.11 / 0.16 s at Cyan speed). */
+export const SLASH_PHASES = [0.25, 0.305, 0.445] as const;
 
 export interface PlayerAnimInput {
   dt: number;
   t: number;
-  /** planar speed in units/s */
   speed: number;
   /** -1..1 forward component of velocity relative to facing (for backpedal) */
   fwd: number;
   dashing: boolean;
-  /** height above ground */
   y: number;
   guarding: boolean;
   /** 0..1 slash progress, or -1 when not slashing */
@@ -264,30 +308,28 @@ export interface PlayerAnimInput {
   parryFlash: number;
   dead: boolean;
   stanceColor: THREE.Color;
-  /** yaw turn rate (rad/s), drives scarf sway */
   turnRate: number;
-  /** Phage Whirlwind progress 0..1, or -1 */
   whirl: number;
-  /** Cytokine Shockwave cast pose progress 0..1, or -1 */
   shock: number;
-  /** Phage Severance: katana raised overhead (slow-mo charge) */
   ultRaise: boolean;
-  /** Phage Severance 360° release progress 0..1, or -1 */
   ultSpin: number;
 }
 
 /**
- * T-Cell Ronin: ~2.0-unit cyber-samurai with articulated limbs, kabuto visor helmet,
- * 3-segment energy scarf and a 2.5-unit Phage-Katana with ribbon trail.
+ * T-Cell Ronin (~2.0 u): armored cyber-samurai with tapered beveled segments, layered pauldrons,
+ * kusazuri waist plates, horned kabuto, 5-segment energy scarf and an obsidian katana with a bronze
+ * tsuba and a razor-thin stance-coloured edge.
  */
 export class PlayerModel {
   readonly root = new THREE.Group();
-  /** visual-only yaw offset (spin finisher) applied under root */
+  /** ground-anchored decorations (contact shadow + stance ring), positioned by the caller */
+  readonly ground = new THREE.Group();
   private readonly spinner = new THREE.Group();
   private readonly hips = new THREE.Group();
   private readonly torso = new THREE.Group();
   private readonly head = new THREE.Group();
   private readonly armR = new THREE.Group();
+  private readonly elbowR = new THREE.Group();
   private readonly wristR = new THREE.Group();
   private readonly armL = new THREE.Group();
   private readonly elbowL = new THREE.Group();
@@ -299,313 +341,321 @@ export class PlayerModel {
   private readonly bladeBase = new THREE.Object3D();
   private readonly bladeTip = new THREE.Object3D();
   readonly armorMat: THREE.MeshStandardMaterial;
-  private readonly glowMat: THREE.MeshBasicMaterial;
-  private readonly bladeMat: THREE.MeshBasicMaterial;
-  private readonly scarfMat: THREE.MeshBasicMaterial;
+  private readonly glowMat: THREE.MeshStandardMaterial;
+  private readonly edgeMat: THREE.MeshStandardMaterial;
+  private readonly scarfMat: THREE.MeshStandardMaterial;
+  private readonly ringMat: THREE.MeshBasicMaterial;
   private readonly flare: THREE.Mesh;
   private readonly flareMat: THREE.MeshBasicMaterial;
   readonly trail: BladeTrail;
 
   private stride = 0;
-  private readonly arm: ArmPose = { ...POSE_IDLE };
-  private readonly tmpPose: ArmPose = { ...POSE_IDLE };
+  private readonly cur: BodyPose = P({});
+  private readonly tmp: BodyPose = P({});
   private scarfLift = 0;
   private scarfSway = 0;
   private readonly vB = new THREE.Vector3();
   private readonly vT = new THREE.Vector3();
   private readonly tmpCol = new THREE.Color();
-  private readonly gold = new THREE.Color(3, 2.2, 0.7);
+  private readonly gold = new THREE.Color(1.0, 0.78, 0.35);
+  private readonly gray = new THREE.Color(0.6, 0.65, 0.7);
+  static readonly STAND_HIP = 0.98;
 
   constructor(scene: THREE.Scene) {
-    this.armorMat = new THREE.MeshStandardMaterial({ color: 0x2a3444, metalness: 0.75, roughness: 0.32, flatShading: true });
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0x55657c, metalness: 0.85, roughness: 0.25, flatShading: true });
-    const darkMat = new THREE.MeshStandardMaterial({ color: 0x111720, metalness: 0.5, roughness: 0.55, flatShading: true });
-    this.glowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 1.9, 2.4), toneMapped: false });
-    this.bladeMat = new THREE.MeshBasicMaterial({ color: 0x22e6ff, toneMapped: false });
-    this.scarfMat = new THREE.MeshBasicMaterial({
-      color: 0x22e6ff,
-      transparent: true,
-      opacity: 0.85,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    });
-    const mesh = (g: THREE.BufferGeometry, m: THREE.Material, parent: THREE.Object3D, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
+    this.armorMat = new THREE.MeshStandardMaterial({ color: 0x46505e, metalness: 0.75, roughness: 0.34, flatShading: true });
+    const plateMat = new THREE.MeshStandardMaterial({ color: 0x5c6878, metalness: 0.8, roughness: 0.28, flatShading: true });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x0e1116, metalness: 0.5, roughness: 0.6, flatShading: true });
+    const bronze = new THREE.MeshStandardMaterial({ color: 0x6e5532, metalness: 0.9, roughness: 0.35, flatShading: true });
+    const bladeMat = new THREE.MeshStandardMaterial({ color: 0x1b1e24, metalness: 0.85, roughness: 0.25 });
+    this.glowMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0x22e6ff, emissiveIntensity: 0.9 });
+    this.edgeMat = new THREE.MeshStandardMaterial({ color: 0x0a0a0a, emissive: 0x22e6ff, emissiveIntensity: 0.9, metalness: 0.9, roughness: 0.2 });
+    this.scarfMat = new THREE.MeshStandardMaterial({ color: 0x0a1418, emissive: 0x22e6ff, emissiveIntensity: 0.35, transparent: true, opacity: 0.9, side: THREE.DoubleSide, roughness: 0.8 });
+    const M = (g: THREE.BufferGeometry, m: THREE.Material, parent: THREE.Object3D, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1) => {
       const o = new THREE.Mesh(g, m);
       o.position.set(x, y, z);
       o.rotation.set(rx, ry, rz);
+      o.scale.set(sx, sy, sz);
       parent.add(o);
       return o;
     };
 
     this.root.add(this.spinner);
     this.spinner.add(this.hips);
-    this.hips.position.y = 0.98;
+    this.hips.position.y = PlayerModel.STAND_HIP;
 
-    // pelvis + armored tassets
-    mesh(new THREE.CylinderGeometry(0.2, 0.24, 0.22, 6), darkMat, this.hips);
-    mesh(new THREE.BoxGeometry(0.2, 0.34, 0.05), trimMat, this.hips, -0.17, -0.18, 0.15, 0.15, 0, 0.2);
-    mesh(new THREE.BoxGeometry(0.2, 0.34, 0.05), trimMat, this.hips, 0.17, -0.18, 0.15, 0.15, 0, -0.2);
-    mesh(new THREE.BoxGeometry(0.42, 0.3, 0.05), trimMat, this.hips, 0, -0.16, -0.17, -0.15, 0, 0);
-
-    // legs
-    for (const [thigh, knee, s] of [
-      [this.thighL, this.kneeL, -1],
-      [this.thighR, this.kneeR, 1],
-    ] as const) {
-      thigh.position.set(s * 0.13, -0.06, 0);
-      this.hips.add(thigh);
-      mesh(new THREE.CylinderGeometry(0.095, 0.075, 0.46, 6), this.armorMat, thigh, 0, -0.23, 0);
-      knee.position.y = -0.46;
-      thigh.add(knee);
-      mesh(new THREE.IcosahedronGeometry(0.075, 0), trimMat, knee);
-      mesh(new THREE.CylinderGeometry(0.075, 0.055, 0.44, 6), this.armorMat, knee, 0, -0.22, 0);
-      mesh(new THREE.BoxGeometry(0.12, 0.07, 0.26), darkMat, knee, 0, -0.46, 0.05);
-      mesh(new THREE.BoxGeometry(0.03, 0.3, 0.03), this.glowMat, knee, 0, -0.2, 0.075);
+    // pelvis + kusazuri (layered waist plates)
+    M(new THREE.CylinderGeometry(0.2, 0.24, 0.2, 8), darkMat, this.hips, 0, 0, 0, 0, 0, 0, 1, 1, 0.8);
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2 + Math.PI / 6;
+      const front = Math.abs(Math.sin(a) - 1) < 0.6;
+      M(new THREE.BoxGeometry(0.2, 0.34, 0.035), k % 2 ? plateMat : this.armorMat, this.hips, Math.cos(a) * 0.24, -0.17, Math.sin(a) * 0.2, 0.22, -a + Math.PI / 2, 0, 1, front ? 0.85 : 1, 1);
+      M(new THREE.BoxGeometry(0.2, 0.025, 0.04), bronze, this.hips, Math.cos(a) * 0.27, -0.33, Math.sin(a) * 0.22, 0.22, -a + Math.PI / 2, 0);
     }
 
-    // torso (tapered) + spine core + chest plate
+    // legs: thigh -> knee -> shin -> foot (tapered octagonal segments + armor plates)
+    for (const [thigh, knee, s] of [
+      [this.thighL, this.kneeL, 1],
+      [this.thighR, this.kneeR, -1],
+    ] as const) {
+      thigh.position.set(s * 0.12, -0.06, 0);
+      this.hips.add(thigh);
+      M(new THREE.CylinderGeometry(0.1, 0.075, 0.42, 8), darkMat, thigh, 0, -0.21, 0);
+      M(new THREE.BoxGeometry(0.15, 0.3, 0.05), this.armorMat, thigh, 0, -0.2, 0.085, -0.05, 0, 0);
+      knee.position.y = -0.43;
+      thigh.add(knee);
+      M(new THREE.IcosahedronGeometry(0.075, 0), plateMat, knee, 0, 0, 0.05);
+      M(new THREE.CylinderGeometry(0.075, 0.055, 0.42, 8), darkMat, knee, 0, -0.21, 0);
+      M(new THREE.BoxGeometry(0.13, 0.36, 0.05), this.armorMat, knee, 0, -0.2, 0.07, 0.05, 0, 0);
+      M(new THREE.BoxGeometry(0.11, 0.07, 0.26), plateMat, knee, 0, -0.45, 0.05);
+    }
+
+    // torso: abdomen + broad tapered chest, layered plates, stance vents, spine
     this.torso.position.y = 0.1;
     this.hips.add(this.torso);
-    mesh(new THREE.CylinderGeometry(0.29, 0.19, 0.58, 6), this.armorMat, this.torso, 0, 0.3, 0);
-    mesh(new THREE.BoxGeometry(0.4, 0.28, 0.08), trimMat, this.torso, 0, 0.38, 0.17, -0.12, 0, 0);
-    mesh(new THREE.BoxGeometry(0.06, 0.5, 0.05), this.glowMat, this.torso, 0, 0.3, -0.21).name = 'spine';
-    mesh(new THREE.BoxGeometry(0.16, 0.05, 0.02), this.glowMat, this.torso, 0, 0.42, 0.22);
-    // angled samurai pauldrons
+    M(new THREE.CylinderGeometry(0.18, 0.2, 0.2, 8), darkMat, this.torso, 0, 0.08, 0);
+    M(new THREE.CylinderGeometry(0.32, 0.2, 0.44, 8), this.armorMat, this.torso, 0, 0.38, 0, 0, 0, 0, 1, 1, 0.72);
+    M(new THREE.BoxGeometry(0.44, 0.2, 0.05), plateMat, this.torso, 0, 0.47, 0.17, -0.18, 0, 0);
+    M(new THREE.BoxGeometry(0.38, 0.12, 0.05), this.armorMat, this.torso, 0, 0.32, 0.16, -0.05, 0, 0);
+    for (const s of [-1, 1]) M(new THREE.BoxGeometry(0.03, 0.12, 0.02), this.glowMat, this.torso, s * 0.13, 0.33, 0.19); // vents
+    M(new THREE.BoxGeometry(0.04, 0.34, 0.03), this.glowMat, this.torso, 0, 0.36, -0.17); // spine
+    // layered samurai pauldrons (o-sode)
     for (const s of [-1, 1]) {
-      mesh(new THREE.BoxGeometry(0.3, 0.06, 0.34), trimMat, this.torso, s * 0.36, 0.6, 0, 0, 0, s * -0.45);
-      mesh(new THREE.BoxGeometry(0.26, 0.05, 0.3), this.armorMat, this.torso, s * 0.4, 0.52, 0, 0, 0, s * -0.65);
+      for (let k = 0; k < 3; k++) {
+        M(new THREE.BoxGeometry(0.26, 0.04, 0.3), k === 1 ? plateMat : this.armorMat, this.torso, s * (0.36 + k * 0.03), 0.6 - k * 0.075, 0, 0, 0, s * -(0.35 + k * 0.18));
+      }
+      M(new THREE.BoxGeometry(0.22, 0.015, 0.02), bronze, this.torso, s * 0.42, 0.45, 0.14, 0, 0, s * -0.7);
     }
 
-    // kabuto helmet with optic slit + crest
-    this.head.position.y = 0.66;
+    // kabuto helmet: bowl, flared neck guard, mask with optic slit, sharp kuwagata horns
+    this.head.position.y = 0.64;
     this.torso.add(this.head);
-    mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.1, 6), darkMat, this.head, 0, 0.02, 0);
-    mesh(new THREE.DodecahedronGeometry(0.17, 0), this.armorMat, this.head, 0, 0.2, 0, 0, 0, 0);
-    mesh(new THREE.ConeGeometry(0.3, 0.12, 8, 1, true), trimMat, this.head, 0, 0.24, -0.02);
-    mesh(new THREE.BoxGeometry(0.24, 0.035, 0.05), this.glowMat, this.head, 0, 0.2, 0.15).name = 'optic';
-    for (const s of [-1, 1]) mesh(new THREE.ConeGeometry(0.025, 0.3, 4), trimMat, this.head, s * 0.1, 0.42, 0.08, 0.35, 0, s * -0.55);
-    mesh(new THREE.BoxGeometry(0.05, 0.12, 0.03), this.glowMat, this.head, 0, 0.36, 0.15);
-
-    // right arm + Phage-Katana (character's right = local -X when facing +Z)
-    this.armR.position.set(-0.37, 0.54, 0);
-    this.torso.add(this.armR);
-    mesh(new THREE.CylinderGeometry(0.07, 0.06, 0.62, 6), this.armorMat, this.armR, 0, -0.31, 0);
-    mesh(new THREE.IcosahedronGeometry(0.08, 0), trimMat, this.armR, 0, -0.62, 0);
-    this.wristR.position.y = -0.66;
-    this.armR.add(this.wristR);
-    // katana: blade continues along -Y of the wrist; total length ≈ 2.5
-    mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.42, 6), darkMat, this.wristR, 0, 0.08, 0);
-    mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.025, 8), this.glowMat, this.wristR, 0, -0.14, 0);
-    const blade = mesh(new THREE.BoxGeometry(0.04, 2.05, 0.1), this.bladeMat, this.wristR, 0, -1.18, 0);
-    blade.name = 'blade';
-    mesh(new THREE.ConeGeometry(0.05, 0.18, 4), this.bladeMat, this.wristR, 0, -2.28, 0, Math.PI, 0, 0);
-    this.bladeBase.position.y = -0.2; // wider ribbon: trail starts near the tsuba
-    this.bladeTip.position.y = -2.3;
-    this.wristR.add(this.bladeBase, this.bladeTip);
-    this.flareMat = new THREE.MeshBasicMaterial({ color: 0xffd34d, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
-    this.flare = mesh(new THREE.CircleGeometry(0.55, 4), this.flareMat, this.wristR, 0, -0.9, 0.05);
-
-    // left arm with elbow
-    this.armL.position.set(0.37, 0.54, 0);
-    this.torso.add(this.armL);
-    mesh(new THREE.CylinderGeometry(0.07, 0.06, 0.34, 6), this.armorMat, this.armL, 0, -0.17, 0);
-    this.elbowL.position.y = -0.34;
-    this.armL.add(this.elbowL);
-    mesh(new THREE.IcosahedronGeometry(0.07, 0), trimMat, this.elbowL);
-    mesh(new THREE.CylinderGeometry(0.06, 0.055, 0.32, 6), this.armorMat, this.elbowL, 0, -0.17, 0);
-    mesh(new THREE.BoxGeometry(0.09, 0.1, 0.09), darkMat, this.elbowL, 0, -0.36, 0);
-
-    // 3-segment energy scarf trailing from the neck
-    let parent: THREE.Object3D = this.torso;
-    const segGeo = new THREE.PlaneGeometry(0.26, 0.42);
-    segGeo.translate(0, -0.21, 0);
-    for (let i = 0; i < 3; i++) {
-      const seg = new THREE.Group();
-      if (i === 0) seg.position.set(0, 0.62, -0.18);
-      else seg.position.set(0, -0.42, 0);
-      parent.add(seg);
-      const m = mesh(segGeo, this.scarfMat, seg);
-      m.scale.x = 1 - i * 0.22;
-      this.scarf.push(seg);
-      parent = seg;
+    M(new THREE.CylinderGeometry(0.06, 0.08, 0.1, 6), darkMat, this.head, 0, 0.02, 0);
+    M(new THREE.SphereGeometry(0.16, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), this.armorMat, this.head, 0, 0.16, -0.01);
+    M(new THREE.CylinderGeometry(0.17, 0.27, 0.12, 8, 1, true), plateMat, this.head, 0, 0.12, -0.03);
+    M(new THREE.BoxGeometry(0.22, 0.13, 0.05), darkMat, this.head, 0, 0.13, 0.13);
+    M(new THREE.BoxGeometry(0.17, 0.022, 0.02), this.glowMat, this.head, 0, 0.16, 0.16);
+    for (const s of [-1, 1]) {
+      M(new THREE.ConeGeometry(0.022, 0.4, 4), bronze, this.head, s * 0.1, 0.42, 0.1, 0.32, 0, s * -0.5);
+      M(new THREE.ConeGeometry(0.03, 0.14, 4), bronze, this.head, s * 0.05, 0.3, 0.14, 0.2, 0, s * -0.3);
     }
+    M(new THREE.ConeGeometry(0.025, 0.16, 4), bronze, this.head, 0, 0.34, 0.16, 0.25, 0, 0);
+
+    // arms: shoulder -> upper arm -> elbow -> forearm/bracer -> hand
+    const buildArm = (shoulder: THREE.Group, elbow: THREE.Group, x: number) => {
+      shoulder.position.set(x, 0.54, 0);
+      this.torso.add(shoulder);
+      M(new THREE.SphereGeometry(0.08, 8, 6), darkMat, shoulder);
+      M(new THREE.CylinderGeometry(0.072, 0.062, 0.3, 8), darkMat, shoulder, 0, -0.16, 0);
+      elbow.position.y = -0.31;
+      shoulder.add(elbow);
+      M(new THREE.IcosahedronGeometry(0.06, 0), plateMat, elbow);
+      M(new THREE.CylinderGeometry(0.066, 0.052, 0.28, 8), darkMat, elbow, 0, -0.15, 0);
+      M(new THREE.BoxGeometry(0.11, 0.2, 0.1), this.armorMat, elbow, 0, -0.15, 0);
+      M(new THREE.BoxGeometry(0.08, 0.08, 0.09), darkMat, elbow, 0, -0.32, 0);
+    };
+    buildArm(this.armR, this.elbowR, -0.34);
+    buildArm(this.armL, this.elbowL, 0.34);
+
+    // katana (2.5 u): wrapped tsuka, bronze tsuba, habaki, curved obsidian blade, thin glowing edge
+    this.wristR.position.y = -0.32;
+    this.elbowR.add(this.wristR);
+    M(new THREE.CylinderGeometry(0.032, 0.035, 0.42, 8), darkMat, this.wristR, 0, 0.1, 0);
+    for (let k = 0; k < 4; k++) M(new THREE.CylinderGeometry(0.037, 0.037, 0.018, 8), bronze, this.wristR, 0, 0.27 - k * 0.11, 0);
+    M(new THREE.CylinderGeometry(0.1, 0.1, 0.022, 10), bronze, this.wristR, 0, -0.13, 0);
+    M(new THREE.CylinderGeometry(0.085, 0.085, 0.03, 10), darkMat, this.wristR, 0, -0.15, 0);
+    M(new THREE.BoxGeometry(0.03, 0.06, 0.07), bronze, this.wristR, 0, -0.19, 0);
+    let seg: THREE.Object3D = this.wristR;
+    let segY = -0.22;
+    const SEG_LEN = 0.52;
+    for (let k = 0; k < 4; k++) {
+      const holder = new THREE.Group();
+      holder.position.y = segY;
+      holder.rotation.x = k === 0 ? 0 : 0.045; // gentle sori (curvature)
+      seg.add(holder);
+      M(new THREE.BoxGeometry(0.022, SEG_LEN, 0.075 - k * 0.006), bladeMat, holder, 0, -SEG_LEN / 2, 0);
+      M(new THREE.BoxGeometry(0.008, SEG_LEN, 0.01), this.edgeMat, holder, 0, -SEG_LEN / 2, 0.04 - k * 0.003);
+      seg = holder;
+      segY = -SEG_LEN;
+    }
+    M(new THREE.ConeGeometry(0.03, 0.12, 4), bladeMat, seg, 0, -SEG_LEN - 0.05, 0.005, Math.PI, 0, 0, 0.7, 1, 1);
+    this.bladeBase.position.y = -0.22;
+    this.wristR.add(this.bladeBase);
+    this.bladeTip.position.y = -SEG_LEN - 0.1;
+    seg.add(this.bladeTip);
+    this.flareMat = new THREE.MeshBasicMaterial({ color: 0xffd34d, transparent: true, opacity: 0, depthWrite: false, toneMapped: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending });
+    this.flare = M(new THREE.CircleGeometry(0.35, 4), this.flareMat, this.wristR, 0, -0.9, 0.05);
+
+    // 5-segment flowing energy scarf
+    let parent: THREE.Object3D = this.torso;
+    const segGeo = new THREE.PlaneGeometry(0.22, 0.24);
+    segGeo.translate(0, -0.12, 0);
+    for (let i = 0; i < 5; i++) {
+      const g = new THREE.Group();
+      if (i === 0) g.position.set(0, 0.6, -0.17);
+      else g.position.set(0, -0.24, 0);
+      parent.add(g);
+      const m = M(segGeo, this.scarfMat, g);
+      m.scale.x = 1 - i * 0.13;
+      this.scarf.push(g);
+      parent = g;
+    }
+
+    // ground decorations: contact shadow + subtle stance ring
+    const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.62, 28), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.55, depthWrite: false }));
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.y = 0.03;
+    this.ground.add(shadow);
+    this.ringMat = new THREE.MeshBasicMaterial({ color: 0x22e6ff, transparent: true, opacity: 0.35, depthWrite: false, toneMapped: false });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.78, 0.84, 48), this.ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.035;
+    this.ground.add(ring);
+    scene.add(this.ground);
 
     this.trail = new BladeTrail(scene);
     scene.add(this.root);
   }
 
   setStanceColor(c: THREE.Color): void {
-    this.bladeMat.color.copy(c).multiplyScalar(2.4);
-    this.scarfMat.color.copy(c).multiplyScalar(1.3);
-    this.glowMat.color.copy(c).multiplyScalar(0.9);
+    this.edgeMat.emissive.copy(c);
+    this.glowMat.emissive.copy(c);
+    this.scarfMat.emissive.copy(c);
+    this.ringMat.color.copy(c).multiplyScalar(0.6);
+  }
+
+  /** World positions of both hands (for tuning / tests). */
+  handPositions(r: THREE.Vector3, l: THREE.Vector3): void {
+    this.root.updateMatrixWorld(true);
+    this.wristR.getWorldPosition(r);
+    this.elbowL.localToWorld(l.set(0, -0.32, 0));
   }
 
   animate(a: PlayerAnimInput): void {
     const dt = a.dt;
     this.setStanceColor(a.stanceColor);
-    if (a.parryFlash > 0.5) this.bladeMat.color.copy(this.gold);
+    this.edgeMat.emissiveIntensity = a.parryFlash > 0.5 ? 1.6 : 0.9;
+    if (a.parryFlash > 0.5) this.edgeMat.emissive.copy(this.gold);
 
     const air = a.y > 0.05;
     const moving = a.speed > 0.6 && !air && !a.dashing;
-    this.stride += dt * (moving ? 2.2 + a.speed * 0.95 : 0) * (a.fwd < -0.3 ? -1 : 1);
+    this.stride += dt * (moving ? 2.4 + a.speed * 0.95 : 0) * (a.fwd < -0.3 ? -1 : 1);
     const runK = Math.min(1, a.speed / 8);
     const s = Math.sin(this.stride);
     const c = Math.cos(this.stride);
 
-    // ---- legs
-    let thL = 0;
-    let thR = 0;
-    let knL = 0.08;
-    let knR = 0.08;
+    // ---------------- upper body target pose
+    let target: BodyPose = moving ? lerpBody(this.tmp, CHUDAN, RUN, runK) : CHUDAN;
+    let direct = false;
+    let spin = 0;
+    if (a.guarding) target = GUARD;
+    if (a.slash >= 0) {
+      const v = SLASH[a.combo % 3];
+      const [pc, ps] = SLASH_PHASES;
+      const p = a.slash;
+      if (p < pc) lerpBody(this.tmp, CHUDAN, v[0], easeOutQuad(p / pc));
+      else if (p < pc + ps) lerpBody(this.tmp, v[0], v[1], easeInOutCubic((p - pc) / ps));
+      else lerpBody(this.tmp, v[1], v[2], easeOutCubic((p - pc - ps) / (1 - pc - ps)));
+      target = this.tmp;
+      direct = true;
+    }
+    if (a.whirl >= 0) {
+      target = WHIRL;
+      spin = -a.whirl * Math.PI * 4;
+      direct = true;
+    }
+    if (a.shock >= 0) target = SHOCK;
+    if (a.ultRaise) target = ULT_RAISE;
+    if (a.ultSpin >= 0) {
+      target = WHIRL;
+      spin = -easeOutCubic(a.ultSpin) * Math.PI * 2;
+      direct = true;
+    }
+    if (a.dashing) target = RUN;
+    const rate = a.guarding ? 38 : 20;
+    for (const k of KEYS) this.cur[k] = direct ? target[k] : damp(this.cur[k], target[k], rate, dt);
+    const b = this.cur;
+
+    // ---------------- legs: low athletic stance, real knee bends, lunge on attacks
+    let thL = -0.16;
+    let thR = -0.16;
+    let knL = 0.3;
+    let knR = 0.3;
     if (moving) {
-      thL = -s * 0.8 * runK;
-      thR = s * 0.8 * runK;
-      knL = 0.1 + Math.max(0, c) * 1.2 * runK;
-      knR = 0.1 + Math.max(0, -c) * 1.2 * runK;
+      thL = -0.16 - s * 0.75 * runK;
+      thR = -0.16 + s * 0.75 * runK;
+      knL = 0.3 + Math.max(0, c) * 1.15 * runK;
+      knR = 0.3 + Math.max(0, -c) * 1.15 * runK;
+    }
+    if (a.slash >= 0 || a.guarding) {
+      // front (left) foot steps in, rear (right) leg braces
+      thL = -0.55;
+      knL = 0.5;
+      thR = 0.3;
+      knR = 0.32;
     }
     if (air) {
       thL = thR = -1.05;
       knL = knR = 1.7;
     }
     if (a.dashing) {
-      thL = -0.6;
-      thR = 0.7;
-      knL = 0.5;
+      thL = -0.7;
+      thR = 0.6;
+      knL = 0.6;
       knR = 1.1;
     }
-    if (a.guarding && !moving) {
-      thL = -0.35;
-      thR = 0.25;
-      knL = 0.5;
-      knR = 0.35;
-    }
-    const r = 18;
-    this.thighL.rotation.x = damp(this.thighL.rotation.x, thL, r, dt);
-    this.thighR.rotation.x = damp(this.thighR.rotation.x, thR, r, dt);
-    this.kneeL.rotation.x = damp(this.kneeL.rotation.x, knL, r, dt);
-    this.kneeR.rotation.x = damp(this.kneeR.rotation.x, knR, r, dt);
+    const lr = 22;
+    this.thighL.rotation.x = damp(this.thighL.rotation.x, thL, lr, dt);
+    this.thighR.rotation.x = damp(this.thighR.rotation.x, thR, lr, dt);
+    this.kneeL.rotation.x = damp(this.kneeL.rotation.x, knL, lr, dt);
+    this.kneeR.rotation.x = damp(this.kneeR.rotation.x, knR, lr, dt);
 
-    // ---- hips / torso lean & bob
-    const bob = moving ? Math.abs(s) * 0.07 * runK : Math.sin(a.t * 2) * 0.012;
-    const crouch = a.guarding ? -0.1 : 0;
-    this.hips.position.y = 0.98 + bob + crouch - (air ? 0.15 : 0);
-    let lean = moving ? 0.22 * runK * Math.sign(a.fwd || 1) : 0;
-    if (a.dashing) lean = 0.6;
-    if (a.hurt) lean = -0.4;
-    if (a.slash >= 0) lean = 0.25;
-    this.torso.rotation.x = damp(this.torso.rotation.x, lean, 14, dt);
-    this.torso.rotation.y = damp(this.torso.rotation.y, a.guarding ? -0.35 : moving ? s * 0.12 * runK : 0, 12, dt);
-
-    // ---- right arm / katana
-    let target: ArmPose = moving ? POSE_RUN : POSE_IDLE;
-    let snap = 14;
-    let spin = 0;
-    if (a.guarding) {
-      target = POSE_GUARD;
-      snap = 40;
-    }
-    if (a.slash >= 0) {
-      const variant = a.combo % 3;
-      // anticipation 0-0.18, sweep 0.18-0.7, follow-through
-      const k = a.slash < 0.18 ? 0 : a.slash > 0.7 ? 1 : easeOutCubic((a.slash - 0.18) / 0.52);
-      if (variant === 0) target = lerpPose(this.tmpPose, SLASH_A0, SLASH_A1, k);
-      else if (variant === 1) target = lerpPose(this.tmpPose, SLASH_B0, SLASH_B1, k);
-      else {
-        target = lerpPose(this.tmpPose, SLASH_C0, SLASH_C1, k);
-        spin = 0.5 - k * 1.3; // wind-up twist, then heavy follow-through
-      }
-      snap = a.slash < 0.18 ? 30 : 60;
-    }
-    if (a.whirl >= 0) {
-      target = POSE_WHIRL;
-      snap = 60;
-      spin = -a.whirl * Math.PI * 4; // double 360° vortex
-    }
-    if (a.shock >= 0) {
-      target = POSE_SHOCK;
-      snap = 40;
-    }
-    if (a.ultRaise) {
-      target = POSE_ULT_RAISE;
-      snap = 35;
-    }
-    if (a.ultSpin >= 0) {
-      target = POSE_WHIRL;
-      snap = 70;
-      spin = -easeOutCubic(a.ultSpin) * Math.PI * 2;
-    }
-    if (a.dashing) target = POSE_RUN;
-    this.arm.x = damp(this.arm.x, target.x, snap, dt);
-    this.arm.y = damp(this.arm.y, target.y, snap, dt);
-    this.arm.z = damp(this.arm.z, target.z, snap, dt);
-    this.arm.wx = damp(this.arm.wx, target.wx, snap, dt);
-    this.arm.wz = damp(this.arm.wz, target.wz, snap, dt);
-    // poses are authored with +y = toward the character's right; the right side is local -X, so mirror
-    this.armR.rotation.set(this.arm.x, -this.arm.y, -this.arm.z, 'YXZ');
-    this.wristR.rotation.set(this.arm.wx, 0, -this.arm.wz);
+    // ---------------- hips / torso: breathing, hip sway, run lean
+    const breath = Math.sin(a.t * 2.1) * 0.012;
+    const bob = moving ? Math.abs(s) * 0.05 * runK : breath;
+    this.hips.position.y = PlayerModel.STAND_HIP + b.hipY + bob - (air ? 0.15 : 0);
+    this.hips.rotation.y = -(b.hipYaw + (moving ? s * 0.12 * runK : 0));
+    this.hips.rotation.z = moving ? c * 0.04 * runK : 0;
+    let pitch = b.torsoPitch;
+    if (a.dashing) pitch = 0.6;
+    if (a.hurt) pitch = -0.35;
+    this.torso.rotation.x = pitch + breath * 0.5;
+    this.torso.rotation.y = -(b.torsoYaw - b.hipYaw * 0.4);
     this.spinner.rotation.y = spin;
 
-    // ---- left arm
-    let lx = moving ? s * 0.7 * runK : 0.1;
-    let ly = 0;
-    let le = moving ? -0.5 : -0.25;
-    if (a.guarding) {
-      lx = -1.25;
-      ly = -0.55;
-      le = -1.3;
-    } else if (a.slash >= 0) {
-      lx = -0.4;
-      ly = 0.5;
-      le = -0.9;
-    } else if (air) {
-      lx = -0.9;
-      le = -1.2;
-    }
-    if (a.shock >= 0) {
-      // open palm thrust that releases the cytokine burst
-      lx = -1.55;
-      ly = -0.2;
-      le = 0;
-    } else if (a.ultRaise) {
-      lx = -2.6;
-      ly = 0.3;
-      le = -0.6;
-    } else if (a.whirl >= 0 || a.ultSpin >= 0) {
-      lx = -1.2;
-      ly = -0.9;
-      le = -0.3;
-    }
-    this.armL.rotation.set(damp(this.armL.rotation.x, lx, 16, dt), damp(this.armL.rotation.y, -ly, 16, dt), 0.12, 'YXZ');
-    this.elbowL.rotation.x = damp(this.elbowL.rotation.x, le, 16, dt);
+    // ---------------- arms (mirrored: authored right-positive)
+    this.armR.rotation.set(b.rx, -b.ry, -b.rz, 'YXZ');
+    this.elbowR.rotation.x = b.re;
+    this.wristR.rotation.set(b.rwx, 0, -b.rwz);
+    const runSwing = moving && a.slash < 0 && !a.guarding ? s * 0.5 * runK : 0;
+    this.armL.rotation.set(b.lx + runSwing, -b.ly, -b.lz, 'YXZ');
+    this.elbowL.rotation.x = b.le;
 
-    // ---- scarf: lifts with speed, sways with turning, flutters
+    // ---------------- scarf: lifts with speed, sways with turning, flutters
     const lift = Math.min(1.3, a.speed / 7) + (a.dashing ? 0.4 : 0);
     this.scarfLift = damp(this.scarfLift, lift, 5, dt);
-    this.scarfSway = damp(this.scarfSway, -a.turnRate * 0.08, 4, dt);
-    for (let i = 0; i < 3; i++) {
+    this.scarfSway = damp(this.scarfSway, -a.turnRate * 0.06, 4, dt);
+    for (let i = 0; i < this.scarf.length; i++) {
       const seg = this.scarf[i];
-      const flutter = Math.sin(a.t * (7 + i * 2) - i * 0.9) * (0.12 + this.scarfLift * 0.18);
-      seg.rotation.x = (i === 0 ? -0.35 - this.scarfLift * 0.9 : -this.scarfLift * 0.25) + flutter;
-      seg.rotation.y = this.scarfSway * (i + 1) * 0.5;
+      const flutter = Math.sin(a.t * (6 + i * 1.5) - i * 0.8) * (0.08 + this.scarfLift * 0.12);
+      seg.rotation.x = (i === 0 ? -0.3 - this.scarfLift * 0.85 : -this.scarfLift * 0.14) + flutter;
+      seg.rotation.y = this.scarfSway * (i + 1) * 0.3;
     }
 
-    // ---- parry flare
-    this.flareMat.opacity = Math.min(1, a.parryFlash * 1.4);
-    this.flare.scale.setScalar(0.6 + a.parryFlash * 1.6);
+    // ---------------- parry flare (small, crisp)
+    this.flareMat.opacity = Math.min(0.9, a.parryFlash);
+    this.flare.scale.setScalar(0.4 + a.parryFlash * 0.8);
     this.flare.rotation.z += dt * 9;
 
-    if (a.dead) this.hips.rotation.z = damp(this.hips.rotation.z, 1.4, 3, dt);
-    else this.hips.rotation.z = 0;
-    this.armorMat.emissive.setRGB(a.hurt ? 0.9 : 0, a.hurt ? 0.05 : 0, a.hurt ? 0.1 : 0);
+    this.hips.rotation.x = a.dead ? damp(this.hips.rotation.x, -1.3, 3, dt) : 0;
+    this.armorMat.emissive.setRGB(a.hurt ? 0.5 : 0, 0, a.hurt ? 0.04 : 0);
 
-    // ---- blade trail
+    // ---------------- blade trail (slashes, whirlwind, severance)
     this.root.updateMatrixWorld(true);
     this.bladeBase.getWorldPosition(this.vB);
     this.bladeTip.getWorldPosition(this.vT);
-    const power = (a.slash >= 0.1 && a.slash <= 0.9) || a.whirl >= 0 || a.ultSpin >= 0 ? 1 : a.ultRaise ? 0.5 : 0;
-    this.tmpCol.copy(a.stanceColor).multiplyScalar(a.ultSpin >= 0 ? 3.2 : 2.6);
+    const [pc] = SLASH_PHASES;
+    const power = (a.slash >= pc * 0.8 && a.slash <= 0.9) || a.whirl >= 0 || a.ultSpin >= 0 ? 1 : 0;
+    this.tmpCol.copy(a.stanceColor).lerp(this.gray, 0.35);
     this.trail.push(this.vB, this.vT, power, this.tmpCol);
   }
 }
@@ -615,7 +665,7 @@ export class PlayerModel {
 export const RigPose = { Walk: 0, Windup: 1, Strike: 2, PerilWindup: 3, Thrust: 4, Stagger: 5, Recover: 6, Spawn: 7 } as const;
 export type RigPoseId = (typeof RigPose)[keyof typeof RigPose];
 
-/** Dark-crimson horned blade-pathogen, ~2.5 units tall, energy blade raised overhead on wind-up. */
+/** Dark-crimson horned blade-pathogen (~2.5 u): low stalking stride, coiled shoulder-twist wind-ups. */
 export class EliteRig {
   readonly root = new THREE.Group();
   private readonly hips = new THREE.Group();
@@ -625,14 +675,16 @@ export class EliteRig {
   private readonly thighs: THREE.Group[] = [];
   private readonly knees: THREE.Group[] = [];
   readonly bodyMat: THREE.MeshStandardMaterial;
-  readonly glowMat: THREE.MeshBasicMaterial;
+  /** blade edge + core: carries the telegraph glint */
+  readonly glowMat: THREE.MeshStandardMaterial;
   private stride = 0;
 
   constructor(scene: THREE.Scene) {
-    this.bodyMat = new THREE.MeshStandardMaterial({ color: 0x4a0d16, metalness: 0.55, roughness: 0.35, flatShading: true });
-    const darkMat = new THREE.MeshStandardMaterial({ color: 0x1a0508, metalness: 0.4, roughness: 0.6, flatShading: true });
-    this.glowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2, 0.5, 0.15), toneMapped: false });
-    const mesh = (g: THREE.BufferGeometry, m: THREE.Material, p: THREE.Object3D, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
+    this.bodyMat = new THREE.MeshStandardMaterial({ color: 0x3a0a12, metalness: 0.6, roughness: 0.32, flatShading: true });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x140406, metalness: 0.4, roughness: 0.6, flatShading: true });
+    const bladeMat = new THREE.MeshStandardMaterial({ color: 0x1a1214, metalness: 0.85, roughness: 0.25 });
+    this.glowMat = new THREE.MeshStandardMaterial({ color: 0x080202, emissive: 0xff5a20, emissiveIntensity: 1.0 });
+    const M = (g: THREE.BufferGeometry, m: THREE.Material, p: THREE.Object3D, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
       const o = new THREE.Mesh(g, m);
       o.position.set(x, y, z);
       o.rotation.set(rx, ry, rz);
@@ -640,43 +692,42 @@ export class EliteRig {
       return o;
     };
     this.root.add(this.hips);
-    this.hips.position.y = 1.15;
-    mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.25, 6), darkMat, this.hips);
+    this.hips.position.y = 1.08;
+    M(new THREE.CylinderGeometry(0.24, 0.28, 0.25, 6), darkMat, this.hips);
     for (const s of [-1, 1]) {
       const th = new THREE.Group();
       th.position.set(s * 0.2, -0.05, 0);
       this.hips.add(th);
-      mesh(new THREE.CylinderGeometry(0.12, 0.08, 0.6, 5), this.bodyMat, th, 0, -0.3, 0.05, -0.25, 0, 0);
+      M(new THREE.CylinderGeometry(0.13, 0.08, 0.6, 6), this.bodyMat, th, 0, -0.3, 0.05, -0.25, 0, 0);
       const kn = new THREE.Group();
       kn.position.set(0, -0.58, 0.18);
       th.add(kn);
-      mesh(new THREE.CylinderGeometry(0.08, 0.05, 0.62, 5), darkMat, kn, 0, -0.28, -0.1, 0.35, 0, 0);
-      mesh(new THREE.ConeGeometry(0.07, 0.3, 4), this.bodyMat, kn, 0, -0.56, 0.05, Math.PI / 2, 0, 0);
+      M(new THREE.CylinderGeometry(0.08, 0.05, 0.62, 6), darkMat, kn, 0, -0.28, -0.1, 0.35, 0, 0);
+      M(new THREE.ConeGeometry(0.07, 0.3, 4), this.bodyMat, kn, 0, -0.56, 0.05, Math.PI / 2, 0, 0);
       this.thighs.push(th);
       this.knees.push(kn);
     }
     this.hips.add(this.torso);
-    mesh(new THREE.CylinderGeometry(0.46, 0.28, 0.85, 6), this.bodyMat, this.torso, 0, 0.45, 0);
-    mesh(new THREE.IcosahedronGeometry(0.17, 0), this.glowMat, this.torso, 0, 0.5, 0.36);
-    for (let k = 0; k < 3; k++) mesh(new THREE.ConeGeometry(0.07, 0.4, 4), darkMat, this.torso, 0, 0.75 - k * 0.2, -0.38, -1.0, 0, 0);
-    // horned head
-    mesh(new THREE.DodecahedronGeometry(0.25, 0), darkMat, this.torso, 0, 1.08, 0.08);
-    mesh(new THREE.BoxGeometry(0.28, 0.04, 0.05), this.glowMat, this.torso, 0, 1.1, 0.3);
+    M(new THREE.CylinderGeometry(0.46, 0.28, 0.85, 6), this.bodyMat, this.torso, 0, 0.45, 0);
+    M(new THREE.IcosahedronGeometry(0.13, 0), this.glowMat, this.torso, 0, 0.5, 0.36);
+    for (let k = 0; k < 3; k++) M(new THREE.ConeGeometry(0.07, 0.4, 4), darkMat, this.torso, 0, 0.75 - k * 0.2, -0.38, -1.0, 0, 0);
+    M(new THREE.DodecahedronGeometry(0.25, 0), darkMat, this.torso, 0, 1.08, 0.08);
+    M(new THREE.BoxGeometry(0.26, 0.03, 0.05), this.glowMat, this.torso, 0, 1.1, 0.3);
     for (const s of [-1, 1]) {
-      mesh(new THREE.ConeGeometry(0.06, 0.6, 4), this.bodyMat, this.torso, s * 0.2, 1.38, 0, 0.3, 0, s * -0.55);
-      mesh(new THREE.ConeGeometry(0.16, 0.42, 4), this.bodyMat, this.torso, s * 0.52, 0.86, 0, 0, 0, s * -1.1);
+      M(new THREE.ConeGeometry(0.06, 0.6, 4), this.bodyMat, this.torso, s * 0.2, 1.38, 0, 0.3, 0, s * -0.55);
+      M(new THREE.ConeGeometry(0.16, 0.42, 4), this.bodyMat, this.torso, s * 0.52, 0.86, 0, 0, 0, s * -1.1);
     }
-    // right arm + energy blade (character's right = local -X)
+    // right arm + dark blade with a thin glowing edge
     this.armR.position.set(-0.55, 0.8, 0);
     this.torso.add(this.armR);
-    mesh(new THREE.CylinderGeometry(0.09, 0.07, 0.75, 5), this.bodyMat, this.armR, 0, -0.37, 0);
-    mesh(new THREE.BoxGeometry(0.07, 1.7, 0.2), this.glowMat, this.armR, 0, -1.55, 0.05);
-    mesh(new THREE.ConeGeometry(0.1, 0.3, 3), this.glowMat, this.armR, 0, -2.5, 0.05, Math.PI, 0, 0);
-    // left arm claw
+    M(new THREE.CylinderGeometry(0.09, 0.07, 0.75, 6), this.bodyMat, this.armR, 0, -0.37, 0);
+    M(new THREE.BoxGeometry(0.05, 1.7, 0.18), bladeMat, this.armR, 0, -1.55, 0.05);
+    M(new THREE.BoxGeometry(0.015, 1.7, 0.02), this.glowMat, this.armR, 0, -1.55, 0.15);
+    M(new THREE.ConeGeometry(0.09, 0.3, 3), bladeMat, this.armR, 0, -2.5, 0.05, Math.PI, 0, 0);
     this.armL.position.set(0.55, 0.8, 0);
     this.torso.add(this.armL);
-    mesh(new THREE.CylinderGeometry(0.09, 0.07, 0.75, 5), this.bodyMat, this.armL, 0, -0.37, 0);
-    for (let k = -1; k <= 1; k++) mesh(new THREE.ConeGeometry(0.03, 0.3, 3), this.glowMat, this.armL, k * 0.06, -0.85, 0.05, Math.PI, 0, 0);
+    M(new THREE.CylinderGeometry(0.09, 0.07, 0.75, 6), this.bodyMat, this.armL, 0, -0.37, 0);
+    for (let k = -1; k <= 1; k++) M(new THREE.ConeGeometry(0.03, 0.3, 3), darkMat, this.armL, k * 0.06, -0.85, 0.05, Math.PI, 0, 0);
     this.root.visible = false;
     scene.add(this.root);
   }
@@ -687,34 +738,41 @@ export class EliteRig {
     this.root.rotation.y = yaw;
     this.root.scale.setScalar(scale);
     const moving = speed > 0.5 && (pose === RigPose.Walk || pose === RigPose.Recover);
-    this.stride += dt * (moving ? 2 + speed * 1.1 : 0);
+    this.stride += dt * (moving ? 1.8 + speed * 0.9 : 0);
     const s = Math.sin(this.stride);
     const runK = Math.min(1, speed / 4);
-    let ax = -0.3;
-    let ay = 0.1;
-    let lx = 0.2;
-    let lean = moving ? 0.2 : 0.05;
-    let hipY = 1.15 + (moving ? Math.abs(s) * 0.06 : Math.sin(t * 2.2) * 0.02);
-    let thA = moving ? s * 0.6 * runK : 0;
+    let ax = -0.4;
+    let ay = 0.15;
+    let lx = 0.1;
+    let lean = moving ? 0.32 : 0.18; // predatory forward pitch
+    let twist = moving ? s * 0.1 : 0;
+    let hipY = 1.02 + (moving ? Math.abs(s) * 0.025 : Math.sin(t * 2.2) * 0.01);
+    let thA = moving ? s * 0.55 * runK : 0;
+    let knee = 0.25;
     let rate = 12;
     switch (pose) {
       case RigPose.Windup:
-        ax = -2.9 - 0.25 * prog; // blade raised overhead
-        ay = 0.2;
-        lean = -0.25;
+        ax = -2.9 - 0.25 * prog; // blade coiled overhead with a shoulder twist
+        ay = 0.35;
+        twist = 0.45;
+        lean = -0.2;
         lx = -0.6;
-        rate = 25;
+        rate = 22;
         break;
       case RigPose.Strike:
         ax = -0.5;
-        ay = -0.2;
-        lean = 0.55;
+        ay = -0.25;
+        twist = -0.35;
+        lean = 0.6;
+        hipY = 0.92;
+        thA = 0.45;
         rate = 60;
         break;
       case RigPose.PerilWindup:
         ax = -1.35;
-        ay = 0.9; // blade drawn back for the thrust
-        lean = -0.1;
+        ay = 0.95;
+        twist = 0.5;
+        lean = -0.05;
         lx = -1.2;
         rate = 20;
         break;
@@ -725,12 +783,16 @@ export class EliteRig {
         rate = 50;
         thA = 0.7;
         break;
+      case RigPose.Recover:
+        lean = 0.05;
+        break;
       case RigPose.Stagger:
         ax = 0.2;
         lx = 0.2;
         lean = 0.75;
         hipY = 0.75;
         thA = -0.9;
+        knee = 1.2;
         rate = 8;
         break;
       case RigPose.Spawn:
@@ -742,11 +804,13 @@ export class EliteRig {
     }
     this.hips.position.y = damp(this.hips.position.y, hipY, 12, dt);
     this.torso.rotation.x = damp(this.torso.rotation.x, lean, 10, dt);
+    this.torso.rotation.y = damp(this.torso.rotation.y, -twist, rate * 0.6, dt);
     this.armR.rotation.set(damp(this.armR.rotation.x, ax, rate, dt), damp(this.armR.rotation.y, -ay, rate, dt), -0.15, 'YXZ');
-    this.armL.rotation.set(damp(this.armL.rotation.x, lx + (moving ? -s * 0.5 : 0), 10, dt), 0, 0.2, 'YXZ');
+    this.armL.rotation.set(damp(this.armL.rotation.x, lx + (moving ? -s * 0.45 : 0), 10, dt), 0, 0.2, 'YXZ');
     this.thighs[0].rotation.x = damp(this.thighs[0].rotation.x, pose === RigPose.Stagger ? thA : -thA, 14, dt);
     this.thighs[1].rotation.x = damp(this.thighs[1].rotation.x, thA, 14, dt);
-    this.knees[0].rotation.x = this.knees[1].rotation.x = pose === RigPose.Stagger ? 1.2 : 0;
+    this.knees[0].rotation.x = damp(this.knees[0].rotation.x, knee + (moving ? Math.max(0, -s) * 0.5 : 0), 12, dt);
+    this.knees[1].rotation.x = damp(this.knees[1].rotation.x, knee + (moving ? Math.max(0, s) * 0.5 : 0), 12, dt);
   }
 
   hide(): void {

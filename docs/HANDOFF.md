@@ -4,6 +4,41 @@ Updated after every slice. Newest entry on top.
 
 ---
 
+## polish-1 — Grounded visuals, martial-arts animation, 2 bosses, 3 morphing arenas  ✅ (2026-12-14)
+
+**Verify:** `cd frontend; npm run build` → exit 0, zero TypeScript errors. Frontend-only (`/backend`, `/ml`, `/ws/swarm` untouched).
+Two polish specs were given; where they conflicted the later one won (restrained bloom, non-glowing katana).
+
+### Look
+- **Bloom** restrained: `UnrealBloomPass(strength 0.42, radius 0.35, threshold 0.72)`, still half-res, pixel ratio ≤ 1.5. All emissives, particles, rings, cues, reticles re-tuned so only accents/parry sparks glow; big AoE moments still duck bloom.
+- **Player** (`Models.ts` `PlayerModel`): tapered beveled segments with real upper-arm→elbow→forearm and thigh→knee→shin chains, broad chest + layered plates, stance-coloured vents/spine, 3-layer o-sode pauldrons, 6 kusazuri waist plates, kabuto with flared neck guard, mask + optic slit and sharp kuwagata horns, 5-segment scarf, ground contact shadow + subtle stance ring. **Katana:** wrapped tsuka with bronze bands, bronze tsuba, habaki, 4-segment curved obsidian blade (`metalness .85 / roughness .25`) and only a razor-thin stance edge (`emissiveIntensity 0.9`).
+- **Animation:** low chudan guard (knees ~15°, torso ~12° forward, two-handed — measured hand gap 0.20 u, blade 20° up toward the opponent's throat). Every slash drives hips + torso + shoulders through **coil → snap → follow-through** (25/30.5/44.5% of the swing = 0.09/0.11/0.16 s at Cyan: Cyan 0.36 s, Amber 0.50 s, Emerald 0.20 s, blade connects at 40%). Run with knee/elbow bends + hip sway, idle breathing, braced diagonal guard, front-foot lunge on attacks.
+- **Slash trail:** translucent tapered ribbon (NormalBlending, alpha ≤ 0.32, muted stance tint, 10 frames, fast fade). Flat ground crescents removed.
+- **Swarmers:** armored mantis (low thorax + abdomen, wedge head + optic slit, antennae, twin raptorial scythes whose edges glint gold on wind-up). Stalking motion (no bobbing, stride sway, coiled twist wind-up, lunge, deflect recoil). **Spore-shooters:** two counter-rotating toxin rings. **Elites:** low predatory stride, dark blades with thin glowing edges, floating mini posture bars. Instanced contact shadows under every pathogen.
+- **Deflect:** 65 ms hit-stop, focused sharp gold spark sprays + small crisp star flash, gold screen-edge pulse, camera micro-kick, layered FM CLANG with a long high ringing tail.
+- **Lock-on:** floating 3D diamond reticle (white outer, crimson inner, counter-rotating).
+
+### Arenas (`Arena.ts`, 1.5 s morphs)
+- **Vascular Chamber** (Wave 1): dark-slate floor, central dais lip + engraved ring, 8 flowing crimson arterial conduits, steel bio-rib arches with cyan veins, light shafts, cyan spores.
+- **Synaptic Dojo** (Vanguard spawn): rib arches sink while 8 obsidian hexagonal torii-style monolith gates rise; muted gold/amber floor geometry, warm dusk fog, gold motes.
+- **Necrotic Citadel** (Colossus spawn): 20 jagged basalt spires with crimson fissures, rising embers, crimson rim light, overhead spotlight on the dais.
+- **Mood:** Colossus Phase 2 or any active AMR resistance ≥ 60% blends fog/rim toward crimson-violet.
+
+### Bosses (`Boss.ts` — one class, `BossDef`, shared skeleton)
+- **Bio-Ronin Vanguard** (~3.0 u, 1 Deathblow): drops in 10 s into Wave 2, fast 3-hit deflectable combo (0.42/0.48/0.58 s wind-ups, last = heavy overhead) + Perilous Thrust. **Wave 3 waits for the duel to end.**
+- **MRSA-Omega Colossus** (~5.8 u, 2 Deathblows): ribcage core, floating dark-crown halo, 6 plates that **shatter as posture breaks** (1/3, 2/3, rest on the Deathblow), 5-unit greatsword with crimson edge. Phase 1: right cleave → left sweep → delayed overhead slam (0.5/0.55/0.7 s) + Thrust + Sweep. **Phase 2** (after 1st Deathblow): shockwave wall + swarm knockback + player knockback, crimson mood, summons, **4-hit combo** (0.42/0.45/0.5/0.62 s), **rotating AMR resistance aura** every 6 s.
+- **Sekiro boss HUD:** nameplate, slim HP bar, prominent centre-filling posture bar, crimson Deathblow pips (1 or 2) that shatter (CSS) when a phase is lysed.
+
+### Verified in the browser pane
+- Chudan hand positions/blade direction measured; slash ribbon checked in slow-mo; Dojo morph + Vanguard lock-on; Citadel morph + Colossus + boss HUD; forced Phase 2: phase 2, pips [lit, shattered], plates 6→5 at 40% posture → 3 after Deathblow, mood 1.0, 4-hit combo, resist aura 1→2.
+- **Perf (pane visible):** empty arena 143 FPS; **128 mantis swarmers 134.7 FPS avg, worst frame 20.7 ms**. (A hidden pane throttles to 30 FPS — not a regression.)
+- **Found + fixed:** PowerShell `Get-Content`/`Set-Content` bulk edits had turned UTF-8 text into mojibake (the ☣ glyph rendered as "â˜£", "MRSA-Ω" etc.) in GameEngine.ts, SwarmManager.ts and Weapons.ts — repaired with a targeted cp1252→utf-8 re-decode; grep for `â|Ã|Â` is now clean.
+
+### Not verified
+- Hands-on feel of the new slash timings and the Vanguard duel; FPS on Intel UHD alone (this machine's pane GPU unknown).
+
+---
+
 ## Slice 3 — Frontend WS Integration + Intel Dashboard + End Modal  ✅ (2026-12-13)
 
 **Verify:** `cd frontend; npm run build` → exit 0. Hosted tests still 24 passed.

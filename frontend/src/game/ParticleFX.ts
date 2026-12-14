@@ -1,10 +1,12 @@
-import * as THREE from 'three';
+﻿import * as THREE from 'three';
 
 const CAP = 900;
 const RING_CAP = 10;
 const CUE_CAP = 24;
 const WALL_CAP = 8;
 const PILLAR_CAP = 16;
+const STAR_CAP = 4;
+const STAR_TIME = 0.16;
 /** Parry cues appear this many seconds before an attack lands. */
 export const CUE_LEAD = 0.45;
 
@@ -51,6 +53,11 @@ export class ParticleFX {
   private readonly wallDur = new Float32Array(WALL_CAP);
   private readonly wallMax = new Float32Array(WALL_CAP);
   private readonly wallH = new Float32Array(WALL_CAP);
+
+  // deflect star flashes
+  private readonly stars: THREE.Sprite[] = [];
+  private readonly starT = new Float32Array(STAR_CAP).fill(1);
+  private starNext = 0;
 
   // vertical light pillars
   private readonly pillars: THREE.Mesh[] = [];
@@ -126,6 +133,51 @@ export class ParticleFX {
       scene.add(m);
       this.pillars.push(m);
     }
+
+    // crisp 4-point star flash for perfect deflects
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const g = c.getContext('2d')!;
+    const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(0.12, 'rgba(255,236,180,0.9)');
+    grad.addColorStop(0.4, 'rgba(255,200,90,0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 128, 128);
+    g.fillStyle = 'rgba(255,240,200,0.95)';
+    for (const [w, h] of [
+      [4, 62],
+      [62, 4],
+    ]) {
+      g.beginPath();
+      g.moveTo(64, 64 - h);
+      g.lineTo(64 + w, 64);
+      g.lineTo(64, 64 + h);
+      g.lineTo(64 - w, 64);
+      g.closePath();
+      g.fill();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    for (let i = 0; i < STAR_CAP; i++) {
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending }));
+      s.visible = false;
+      s.renderOrder = 16;
+      scene.add(s);
+      this.stars.push(s);
+    }
+  }
+
+  /** Small, sharp star-burst flash (perfect deflect contact point). */
+  star(x: number, y: number, z: number, color: number): void {
+    const i = this.starNext;
+    this.starNext = (this.starNext + 1) % STAR_CAP;
+    const s = this.stars[i];
+    s.visible = true;
+    s.position.set(x, y, z);
+    s.material.color.setHex(color);
+    s.material.rotation = Math.random() * 0.6 - 0.3;
+    this.starT[i] = 0;
   }
 
   // ------------------------------------------------------------------ parry cues
@@ -220,7 +272,7 @@ export class ParticleFX {
     life = 0.55,
     size = 0.16,
     upBias = 0.5,
-    intensity = 2.2,
+    intensity = 1.5,
     gravity = 9,
   ): void {
     this.tmpColor.setHex(color);
@@ -259,9 +311,9 @@ export class ParticleFX {
       this.vz[i] = Math.sin(a) * s;
       this.maxLife[i] = this.life[i] = 0.3 + Math.random() * 0.25;
       this.size[i] = 0.07 + Math.random() * 0.08;
-      this.cr[i] = this.tmpColor.r * 3;
-      this.cg[i] = this.tmpColor.g * 3;
-      this.cb[i] = this.tmpColor.b * 3;
+      this.cr[i] = this.tmpColor.r * 2;
+      this.cg[i] = this.tmpColor.g * 2;
+      this.cb[i] = this.tmpColor.b * 2;
       this.grav[i] = 14;
     }
   }
@@ -278,7 +330,7 @@ export class ParticleFX {
     const m = this.rings[best];
     m.visible = true;
     m.position.set(x, 0.08, z);
-    (m.material as THREE.MeshBasicMaterial).color.setHex(color).multiplyScalar(2);
+    (m.material as THREE.MeshBasicMaterial).color.setHex(color).multiplyScalar(1.2);
     this.ringT[best] = 0;
     this.ringDur[best] = duration;
     this.ringMax[best] = maxRadius;
@@ -345,6 +397,21 @@ export class ParticleFX {
       const rad = 0.5 + e * this.wallMax[w];
       m.scale.set(rad, this.wallH[w] * (1 - k * 0.6), rad);
       (m.material as THREE.MeshBasicMaterial).opacity = (1 - k) * 0.55;
+    }
+
+    for (let i = 0; i < STAR_CAP; i++) {
+      const s = this.stars[i];
+      if (!s.visible) continue;
+      this.starT[i] += dt;
+      const k = this.starT[i] / STAR_TIME;
+      if (k >= 1) {
+        s.visible = false;
+        continue;
+      }
+      // pop in fast, shrink out: a crisp glint, not a blinding sphere
+      const sc = 1.3 * (k < 0.2 ? k / 0.2 : 1 - (k - 0.2) / 0.8);
+      s.scale.set(sc, sc, sc);
+      s.material.opacity = 1 - k * 0.5;
     }
 
     for (let p = 0; p < PILLAR_CAP; p++) {

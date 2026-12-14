@@ -10,15 +10,15 @@ import type { SwarmProvider } from '../ai/SwarmProvider';
 import { EndModal, type EndStats } from '../ui/EndModal';
 import { HudOverlay } from '../ui/HudOverlay';
 import { ENGINE_LABELS, IntelDashboard } from '../ui/IntelDashboard';
+import { Arena } from './Arena';
 import { AudioSynth } from './AudioSynth';
-import { Boss } from './Boss';
+import { Boss, COLOSSUS, VANGUARD } from './Boss';
 import { Input } from './Input';
 import { ParticleFX } from './ParticleFX';
 import { Player, SHOCKWAVE_COOLDOWN, WHIRL_COOLDOWN, type SlashEvent } from './Player';
 import { SwarmManager, type SlashResult } from './SwarmManager';
 import { RESOLVE_GAIN, STANCES, Weapons } from './Weapons';
 import {
-  ARENA_RADIUS,
   EnemyType,
   STANCE_COLORS,
   STANCE_CSS,
@@ -101,7 +101,14 @@ function makeWaves(): WaveDef[] {
 }
 
 type GameState = 'menu' | 'playing' | 'paused' | 'ended';
-type LockTarget = { kind: 'boss' } | { kind: 'swarm'; slot: number; id: number };
+type LockTarget = { kind: 'boss'; boss: Boss } | { kind: 'swarm'; slot: number; id: number };
+
+/** Restrained, cinematic bloom: only crisp accents and parry sparks glow. */
+const BLOOM_STRENGTH = 0.42;
+const BLOOM_RADIUS = 0.35;
+const BLOOM_THRESHOLD = 0.72;
+/** Wave-2 mini-boss enters this many seconds into the wave. */
+const VANGUARD_AT = 10;
 
 /** Owns the Three.js scene, the 60 FPS loop, combat routing, waves and the third-person camera. */
 export class GameEngine implements CombatHost {
@@ -116,7 +123,12 @@ export class GameEngine implements CombatHost {
   readonly weapons: Weapons;
   readonly player: Player;
   readonly swarm: SwarmManager;
+  /** Wave 3 final boss (MRSA-Omega Colossus). */
   readonly boss: Boss;
+  /** Wave 2 mini-boss (Bio-Ronin Vanguard). */
+  readonly vanguard: Boss;
+  readonly arena: Arena;
+  private vanguardSpawned = false;
   readonly hud: HudOverlay;
   readonly dashboard: IntelDashboard;
   private readonly endModal: EndModal;
@@ -159,17 +171,13 @@ export class GameEngine implements CombatHost {
   private readonly lookDesired = new THREE.Vector3();
   private readonly lockPos = new THREE.Vector3();
   private readonly look2 = new THREE.Vector2();
-  private readonly lockMarker: THREE.Mesh;
+  private readonly lockMarker = new THREE.Group();
   private hadPointerLock = false;
 
   private readonly stats = { deflects: 0, mikiris: 0, deathblows: 0 };
   private fps = 60;
   private lastNow = 0;
 
-  private readonly floorMat: THREE.ShaderMaterial;
-  private readonly rimMat: THREE.MeshBasicMaterial;
-  private readonly sporeMat: THREE.ShaderMaterial;
-  private readonly pillarMats: THREE.MeshBasicMaterial[] = [];
   private readonly slashOut: SlashResult = { hits: 0, resisted: 0, effective: 0, unresisted: 0 };
 
   constructor(stage: HTMLElement, hudRoot: HTMLElement) {
@@ -180,47 +188,28 @@ export class GameEngine implements CombatHost {
     this.renderer.toneMappingExposure = 1.1;
     stage.appendChild(this.renderer.domElement);
 
-    this.scene.background = new THREE.Color(0x060914);
-    this.scene.fog = new THREE.FogExp2(0x070b18, 0.018);
-
     this.camera = new THREE.PerspectiveCamera(CAM_FOV, window.innerWidth / window.innerHeight, 0.1, 260);
 
-    // lighting: ambient + cyan hemisphere + soft key; player carries its own point light
-    this.scene.add(new THREE.AmbientLight(0x3a4670, 0.45));
-    this.scene.add(new THREE.HemisphereLight(0x5fe8ff, 0x22050f, 0.7));
-    const key = new THREE.DirectionalLight(0xbfd8ff, 0.9);
-    key.position.set(-10, 30, 12);
-    this.scene.add(key);
-    const rimLight = new THREE.DirectionalLight(0xff3060, 0.5);
-    rimLight.position.set(12, 8, -20);
-    this.scene.add(rimLight);
+    // arena: floor, dais, conduits, perimeter sets, fog, lights, spores — 3 morphing boss themes
+    this.arena = new Arena(this.scene);
 
-    // arena floor + boundary
-    this.floorMat = this.makeFloorMaterial();
-    const floor = new THREE.Mesh(new THREE.CircleGeometry(ARENA_RADIUS + 0.6, 128), this.floorMat);
-    floor.rotation.x = -Math.PI / 2;
-    this.scene.add(floor);
-    this.rimMat = new THREE.MeshBasicMaterial({ color: 0xff2a4a, toneMapped: false });
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(ARENA_RADIUS + 0.35, 0.17, 10, 180), this.rimMat);
-    rim.rotation.x = Math.PI / 2;
-    rim.position.y = 0.15;
-    this.scene.add(rim);
-    this.buildEnvironment();
-    this.sporeMat = this.makeSporeMaterial();
-    this.scene.add(this.makeSpores());
-
-    this.lockMarker = new THREE.Mesh(
-      new THREE.RingGeometry(0.32, 0.42, 4, 1, Math.PI / 4),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 2.4, 2.4), transparent: true, depthTest: false, depthWrite: false, toneMapped: false, side: THREE.DoubleSide }),
-    );
-    this.lockMarker.renderOrder = 20;
+    // crisp floating 3D diamond lock-on reticle (outer white diamond + inner crimson diamond)
+    const diamond = (r0: number, r1: number, color: THREE.ColorRepresentation) => {
+      const m = new THREE.Mesh(
+        new THREE.RingGeometry(r0, r1, 4, 1),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false, toneMapped: false, side: THREE.DoubleSide }),
+      );
+      m.renderOrder = 20;
+      return m;
+    };
+    this.lockMarker.add(diamond(0.36, 0.42, 0xffffff), diamond(0.14, 0.19, 0xff3050));
     this.lockMarker.visible = false;
     this.scene.add(this.lockMarker);
 
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     // half-resolution bloom so the Intel iGPU can run WebGL + OpenVINO side by side
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth / 2, window.innerHeight / 2), 0.9, 0.4, 0.22);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth / 2, window.innerHeight / 2), BLOOM_STRENGTH, BLOOM_RADIUS, BLOOM_THRESHOLD);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.resize();
@@ -231,8 +220,9 @@ export class GameEngine implements CombatHost {
     this.player = new Player(this.scene);
     this.provider = new LocalHeuristicSwarmProvider();
     this.swarm = new SwarmManager(this.scene, this.provider, this.fx, this.audio);
-    this.boss = new Boss(this.scene, this.fx, this.audio);
-    this.swarm.bossBoltHook = (x, z) => this.boss.boltHit(x, z, this);
+    this.boss = new Boss(this.scene, this.fx, this.audio, COLOSSUS);
+    this.vanguard = new Boss(this.scene, this.fx, this.audio, VANGUARD);
+    this.swarm.bossBoltHook = (x, z) => this.boss.boltHit(x, z, this) || this.vanguard.boltHit(x, z, this);
     this.hud = new HudOverlay(hudRoot);
     this.dashboard = new IntelDashboard(document.body, {
       onEngine: (e) => this.setEngine(e),
@@ -331,13 +321,14 @@ export class GameEngine implements CombatHost {
     switch (o) {
       case 'deflect':
         this.audio.clang();
-        // bright radial gold spark fountain + side sprays
-        this.fx.burst(cx, 1.5, cz, 34, 0xffd34d, 12, 0.55, 0.11, 0.95, 3.2, 14);
-        this.fx.spray(cx, 1.5, cz, -dz / dl, dx / dl, 12, 0xffe9a0, 14);
-        this.fx.spray(cx, 1.5, cz, dz / dl, -dx / dl, 12, 0xffe9a0, 14);
-        this.fx.ring(cx, cz, 0xffd34d, 1.8, 0.22);
-        this.hitStop(0.06);
-        this.shake(0.2, dx / dl, dz / dl);
+        // focused burst of sharp golden sparks + a small crisp star flash (never a blinding sphere)
+        this.fx.spray(cx, 1.45, cz, -dz / dl, dx / dl, 10, 0xffd34d, 15);
+        this.fx.spray(cx, 1.45, cz, dz / dl, -dx / dl, 10, 0xffd34d, 15);
+        this.fx.spray(cx, 1.45, cz, dx / dl, dz / dl, 8, 0xfff0c0, 12);
+        this.fx.star(cx, 1.45, cz, 0xffd890);
+        this.hitStop(0.065);
+        this.shake(0.18, dx / dl, dz / dl);
+        this.hud.deflectPulse(); // subtle gold screen-edge pulse
         this.recoil = 1; // camera micro-kick
         this.stats.deflects++;
         this.weapons.addResolve(RESOLVE_GAIN.deflect);
@@ -387,6 +378,21 @@ export class GameEngine implements CombatHost {
     this.hud.floatText(x, y, z, text, color, size);
   }
 
+  /** Radial knockback on the player (boss phase-transition shockwave). */
+  knockPlayer(fromX: number, fromZ: number, force: number): void {
+    const p = this.player;
+    const dx = p.pos.x - fromX;
+    const dz = p.pos.z - fromZ;
+    const d = Math.hypot(dx, dz) || 1;
+    p.vel.x += (dx / d) * force;
+    p.vel.z += (dz / d) * force;
+  }
+
+  /** Bosses currently on the field (Vanguard first so the HUD prefers the final boss when both exist). */
+  private get bosses(): Boss[] {
+    return [this.vanguard, this.boss];
+  }
+
   addScore(points: number): void {
     if (this.state === 'playing') this.score += points;
   }
@@ -430,6 +436,9 @@ export class GameEngine implements CombatHost {
     this.player.reset();
     this.swarm.reset();
     this.boss.reset();
+    this.vanguard.reset();
+    this.vanguardSpawned = false;
+    this.arena.setTheme(0, true);
     this.fx.clear();
     this.input.clearBuffers();
     this.camYaw = Math.PI;
@@ -522,7 +531,11 @@ export class GameEngine implements CombatHost {
     else if (this.state === 'ended' || this.state === 'menu') this.fx.update(realDt * 0.5);
 
     this.updateCamera(realDt);
-    this.updateArena(now / 1000);
+    // dynamic boss mood: Colossus Phase 2 or any active AMR resistance ≥ 60% -> crimson-violet
+    const resisted = this.weapons.mutationsEnabled && this.weapons.dominantResist() >= 0;
+    const mood = (this.boss.active && this.boss.phase === 2) || resisted ? 1 : 0;
+    this.arena.update(realDt, now / 1000, this.player.pos, mood);
+    const hb = this.boss.active ? this.boss : this.vanguard.active ? this.vanguard : null;
     this.hud.update(
       {
         hp: this.player.hp,
@@ -536,9 +549,9 @@ export class GameEngine implements CombatHost {
         wave: Math.max(1, this.waveIdx + 1),
         waveName: this.stressMode ? 'STRESS TEST' : (this.waves[Math.max(0, this.waveIdx)]?.name ?? ''),
         time: this.missionTime,
-        alive: this.swarm.alive + (this.boss.active ? 1 : 0),
+        alive: this.swarm.alive + (this.boss.active ? 1 : 0) + (this.vanguard.active ? 1 : 0),
         fps: this.fps,
-        deathblowReady: this.state === 'playing' && (this.swarm.deathblowCandidate >= 0 || this.boss.deathblowCandidate),
+        deathblowReady: this.state === 'playing' && (this.swarm.deathblowCandidate >= 0 || this.boss.deathblowCandidate || this.vanguard.deathblowCandidate),
         lockOn: this.lock !== null,
         aiLabel: this.intel ? (this.intel.live ? `Intel ${ENGINE_LABELS[this.intel.engine] ?? this.intel.engine}` : 'Heuristic fallback') : 'Local Heuristic',
         pointerLocked: this.input.locked,
@@ -553,13 +566,16 @@ export class GameEngine implements CombatHost {
         muted: this.audio.muted,
         volume: this.audio.level,
         boss: {
-          visible: this.boss.active && this.boss.state !== 'intro',
-          hp: this.boss.hp,
-          maxHp: this.boss.maxHp,
-          posture: this.boss.posture,
-          maxPosture: this.boss.maxPosture,
-          phase: this.boss.phase,
-          resist: this.boss.resist,
+          visible: hb !== null && hb.state !== 'intro',
+          name: hb?.def.name ?? '',
+          hp: hb?.hp ?? 0,
+          maxHp: hb?.maxHp ?? 1,
+          posture: hb?.posture ?? 0,
+          maxPosture: hb?.maxPosture ?? 1,
+          pips: hb?.def.phases ?? 0,
+          pipsLeft: hb?.pipsLeft ?? 0,
+          resist: hb?.resist ?? -1,
+          key: hb?.def.key ?? '',
         },
       },
       this.camera,
@@ -594,15 +610,23 @@ export class GameEngine implements CombatHost {
     // deathblow candidates (crimson reticle highlight + prompt)
     const p = this.player;
     this.boss.deathblowCandidate = this.boss.canDeathblow(p.pos.x, p.pos.z, 4.5);
-    this.swarm.deathblowCandidate = this.boss.deathblowCandidate ? -1 : this.swarm.findDeathblow(p.pos.x, p.pos.z, p.yaw, 3.6);
+    this.vanguard.deathblowCandidate = !this.boss.deathblowCandidate && this.vanguard.canDeathblow(p.pos.x, p.pos.z, 3.5);
+    const bossCand = this.boss.deathblowCandidate || this.vanguard.deathblowCandidate;
+    this.swarm.deathblowCandidate = bossCand ? -1 : this.swarm.findDeathblow(p.pos.x, p.pos.z, p.yaw, 3.6);
 
     const lockYaw = hasLock ? Math.atan2(this.lockPos.x - p.pos.x, this.lockPos.z - p.pos.z) : null;
     p.update(dt, this.input, this.camYaw, lockYaw, this.weapons.stance, () => this.tryDeathblow());
     this.weapons.update(dt);
     this.fx.cueBegin();
     this.swarm.update(dt, p, this.weapons, this, this.camera, realDt);
+    const vanguardWasAlive = this.vanguard.active && !this.vanguard.defeated;
+    this.vanguard.update(dt, p, this.weapons, this, this.swarm, this.camera);
     this.boss.update(dt, p, this.weapons, this, this.swarm, this.camera);
     this.fx.cueEnd(this.camera);
+    if (vanguardWasAlive && this.vanguard.defeated) {
+      this.hud.banner('BIO-RONIN VANGUARD LYSED', 'The citadel stirs…', '#ffb347', 2.4);
+      this.addScore(2500);
+    }
     const ready = this.weapons.severanceReady;
     if (ready && !this.wasSeveranceReady) {
       this.audio.ready();
@@ -611,7 +635,7 @@ export class GameEngine implements CombatHost {
     this.wasSeveranceReady = ready;
     if (!this.stressMode) this.updateWaves(dt);
     this.fx.update(dt);
-    this.audio.setIntensity(Math.min(1, this.swarm.alive / 30 + (this.boss.active ? 0.5 : 0)));
+    this.audio.setIntensity(Math.min(1, this.swarm.alive / 30 + (this.boss.active || this.vanguard.active ? 0.5 : 0)));
 
     // end conditions
     if (this.endT < 0) {
@@ -643,7 +667,7 @@ export class GameEngine implements CombatHost {
       peakPerStance: [...this.weapons.peakPer],
       hitsPerStance: [...this.weapons.hitsPer],
       stanceSwitches: this.weapons.switches,
-      kills: this.swarm.kills + (this.boss.state === 'dead' ? 1 : 0),
+      kills: this.swarm.kills + (this.boss.state === 'dead' ? 1 : 0) + (this.vanguard.state === 'dead' ? 1 : 0),
       deflects: this.stats.deflects,
       mikiris: this.stats.mikiris,
       deathblows: this.stats.deathblows,
@@ -664,9 +688,11 @@ export class GameEngine implements CombatHost {
       return;
     }
     const p = this.player.pos;
-    if (this.boss.targetable && Math.hypot(this.boss.pos.x - p.x, this.boss.pos.z - p.z) < LOCK_RANGE + 6) {
-      this.lock = { kind: 'boss' };
-      return;
+    for (const b of this.bosses) {
+      if (b.targetable && Math.hypot(b.pos.x - p.x, b.pos.z - p.z) < LOCK_RANGE + 6) {
+        this.lock = { kind: 'boss', boss: b };
+        return;
+      }
     }
     const i = this.swarm.findLockTarget(p.x, p.z, this.camYaw, LOCK_RANGE);
     if (i >= 0) this.lock = { kind: 'swarm', slot: i, id: this.swarm.idOf(i) };
@@ -678,11 +704,12 @@ export class GameEngine implements CombatHost {
     if (!l) return false;
     if (l.kind === 'boss') {
       // keep framing through the intro rise and phase transitions; release once it's dying
-      if (!this.boss.active || this.boss.defeated) {
+      const b = l.boss;
+      if (!b.active || b.defeated) {
         this.lock = null;
         return false;
       }
-      this.lockPos.set(this.boss.pos.x, this.boss.centerY, this.boss.pos.z);
+      this.lockPos.set(b.pos.x, b.centerY, b.pos.z);
       return true;
     }
     if (!this.swarm.isAlive(l.slot, l.id)) {
@@ -724,20 +751,23 @@ export class GameEngine implements CombatHost {
 
   private tryDeathblow(): boolean {
     const p = this.player;
-    if (this.boss.deathblowCandidate) {
-      p.lungeTo(this.boss.pos.x, this.boss.pos.z, this.boss.radius + 1.3);
-      const res = this.boss.deathblow(this, this.swarm);
-      this.deathblowFX(this.boss.pos.x, this.boss.pos.z, true);
+    for (const b of this.bosses) {
+      if (!b.deathblowCandidate) continue;
+      p.lungeTo(b.pos.x, b.pos.z, b.radius + 1.3);
+      const res = b.deathblow(this, this.swarm);
+      this.deathblowFX(b.pos.x, b.pos.z, true);
       this.stats.deathblows++;
       this.breathOfLife();
-      if (res === 'phase') {
-        this.addScore(2000);
-        this.hud.banner('PHASE NODE LYSED', 'MRSA-Ω mutates into its Omega form', '#ff4060', 2.4);
-      } else {
-        this.addScore(5000);
-        this.hud.banner('MRSA-Ω LYSED', 'Infection cleared', '#2bff88', 2.8);
+      if (b === this.boss) {
+        if (res === 'phase') {
+          this.addScore(2000);
+          this.hud.banner('PHASE NODE LYSED', 'MRSA-Omega Colossus enters Phase 2', '#ff4060', 2.4);
+        } else {
+          this.addScore(5000);
+          this.hud.banner('MRSA-OMEGA LYSED', 'Infection cleared', '#2bff88', 2.8);
+        }
       }
-      this.boss.deathblowCandidate = false;
+      b.deathblowCandidate = false;
       return true;
     }
     const i = this.swarm.deathblowCandidate;
@@ -774,21 +804,22 @@ export class GameEngine implements CombatHost {
   }
 
   private onSlash(e: SlashEvent): void {
+    // the katana's translucent ribbon trail carries the slash read — no flat ground crescents
     if (e.kind === 'slash') {
-      this.weapons.spawnSlash(e.x, this.player.y, e.z, e.yaw, e.stance, e.combo, STANCES[e.stance].dur);
       this.audio.slash(e.stance, e.combo);
     } else if (e.kind === 'whirl') {
       this.fx.ring(e.x, e.z, STANCE_COLORS[e.stance], (e.range ?? 4) + 0.5, 0.3);
-      this.fx.burst(e.x, 1.2, e.z, 18, STANCE_COLORS[e.stance], 9, 0.4, 0.1, 0.2);
     }
     const out = this.slashOut;
     out.hits = out.resisted = out.effective = out.unresisted = 0;
     this.swarm.applySlash(e, this.weapons, this, out);
-    const b = this.boss.applySlash(e, this.weapons, this);
-    if (b !== 0) {
-      out.hits++;
-      if (b < 0) out.resisted++;
-      else out.unresisted++;
+    for (const boss of this.bosses) {
+      const b = boss.applySlash(e, this.weapons, this);
+      if (b !== 0) {
+        out.hits++;
+        if (b < 0) out.resisted++;
+        else out.unresisted++;
+      }
     }
     if (e.kind === 'severance') {
       if (out.hits > 0) this.addScore(out.hits * 50);
@@ -812,7 +843,7 @@ export class GameEngine implements CombatHost {
     this.fx.ring(x, z, STANCE_COLORS[this.weapons.stance], 4, 0.4);
     this.fx.burst(x, 0.3, z, 30, STANCE_COLORS[this.weapons.stance], 10, 0.5, 0.14, 0.9);
     this.swarm.applyRadial(x, z, 3.6, 16, 36, this);
-    this.boss.applyRadial(x, z, 3.6, 20, 45, this);
+    for (const b of this.bosses) b.applyRadial(x, z, 3.6, 20, 45, this);
     this.weapons.addHits(this.weapons.stance, 1);
     this.weapons.addResolve(RESOLVE_GAIN.airSlam);
     this.shake(0.5);
@@ -828,7 +859,7 @@ export class GameEngine implements CombatHost {
     this.fx.burst(x, 1, z, 28, 0x22e6ff, 14, 0.5, 0.11, 0.3, 1.4);
     const hit = this.swarm.applyRadial(x, z, SHOCK_RADIUS, 8, 34, this, 18);
     const vapor = this.swarm.vaporizeBolts(x, z, SHOCK_RADIUS + 0.5);
-    this.boss.applyRadial(x, z, SHOCK_RADIUS, 0, 30, this);
+    for (const b of this.bosses) b.applyRadial(x, z, SHOCK_RADIUS, 0, 30, this);
     if (vapor > 0) this.floatText(x, 2.6, z, `${vapor} SPORES VAPORIZED`, '#9ff8ff', 13);
     this.addScore(hit * 15);
     this.shake(0.45);
@@ -889,8 +920,20 @@ export class GameEngine implements CombatHost {
     this.waveTime += dt;
     const next = this.waves[this.waveIdx + 1];
     const cur = this.waves[this.waveIdx];
-    const curDone = !cur || (cur.rules.every((r) => r.spawned >= r.total) && this.swarm.alive === 0 && !cur.boss && this.waveTime > 6);
-    if (next && (this.missionTime >= next.start || curDone)) this.beginWave(this.waveIdx + 1);
+    // Wave 2 mini-boss duel: the Bio-Ronin Vanguard enters and the arena morphs into the Synaptic Dojo
+    if (this.waveIdx === 1 && !this.vanguardSpawned && this.waveTime >= VANGUARD_AT) {
+      this.vanguardSpawned = true;
+      const a = Math.atan2(this.player.pos.z, this.player.pos.x) + Math.PI;
+      this.vanguard.spawn(Math.cos(a) * 9, Math.sin(a) * 9);
+      this.arena.setTheme(1);
+      this.lock = { kind: 'boss', boss: this.vanguard };
+      this.hud.banner('BIO-RONIN VANGUARD', 'A duelist challenges you · deflect the 3-hit rhythm · Mikiri the thrust', '#ffb347', 3.0);
+      this.audio.banner();
+    }
+    const duelOn = this.vanguard.active && !this.vanguard.defeated;
+    const curDone = !cur || (cur.rules.every((r) => r.spawned >= r.total) && this.swarm.alive === 0 && !cur.boss && !duelOn && this.waveTime > 6);
+    // the final boss waits for the Vanguard duel to finish
+    if (next && !duelOn && (this.missionTime >= next.start || curDone)) this.beginWave(this.waveIdx + 1);
 
     const w = this.waves[this.waveIdx];
     if (!w) return;
@@ -911,9 +954,11 @@ export class GameEngine implements CombatHost {
     if (w.mutations) this.weapons.mutationsEnabled = true;
     this.hud.banner(`WAVE ${i + 1} — ${w.name}`, w.sub, i === 2 ? '#ff2a4a' : i === 1 ? '#c58bff' : '#22e6ff', 3.2);
     this.audio.banner();
+    if (i === 0) this.arena.setTheme(0);
     if (w.boss) {
-      this.boss.spawn();
-      this.lock = { kind: 'boss' };
+      this.boss.spawn(0, -10);
+      this.arena.setTheme(2); // Necrotic Citadel
+      this.lock = { kind: 'boss', boss: this.boss };
       this.shake(0.8);
     }
   }
@@ -996,7 +1041,7 @@ export class GameEngine implements CombatHost {
     this.sevZoom *= Math.exp(-dt * (this.sevChargeT > 0 ? 0.5 : 3));
     // bloom duck: big AoE moments briefly lower bloom so stacked additive FX never white out
     this.bloomDuck *= Math.exp(-dt * 1.6);
-    this.bloom.strength = 0.9 * (1 - 0.6 * this.bloomDuck);
+    this.bloom.strength = BLOOM_STRENGTH * (1 - 0.6 * this.bloomDuck);
     this.recoil *= Math.exp(-dt * 9);
     const fov = CAM_FOV + (CAM_FOV_PUNCH - CAM_FOV) * this.fovKick + zoomK * 4;
     if (Math.abs(fov - this.camera.fov) > 0.01) {
@@ -1007,219 +1052,17 @@ export class GameEngine implements CombatHost {
     // lock-on marker on the target's chest
     this.lockMarker.visible = hasLock;
     if (hasLock) {
+      const t = performance.now() / 1000;
       this.lockMarker.position.copy(this.lockPos);
       this.lockMarker.quaternion.copy(this.camera.quaternion);
-      this.lockMarker.scale.setScalar(this.lock?.kind === 'boss' ? 1.6 : 1);
+      this.lockMarker.scale.setScalar((this.lock?.kind === 'boss' ? 1.5 : 1) * (1 + 0.06 * Math.sin(t * 6)));
+      // outer diamond turns slowly, inner one counter-rotates
+      this.lockMarker.children[0].rotation.z = t * 0.8;
+      this.lockMarker.children[1].rotation.z = -t * 1.6;
     }
   }
 
   private resolveLockSafe(): boolean {
     return this.resolveLock();
-  }
-
-  // ------------------------------------------------------------------ arena & environment
-
-  private updateArena(t: number): void {
-    this.floorMat.uniforms.uTime.value = t;
-    (this.floorMat.uniforms.uPlayer.value as THREE.Vector2).set(this.player.pos.x, -this.player.pos.z);
-    const danger = this.boss.active ? 1 : this.waveIdx >= 1 ? 0.5 : 0;
-    this.floorMat.uniforms.uDanger.value += (danger - (this.floorMat.uniforms.uDanger.value as number)) * 0.02;
-    const pulse = 0.6 + 0.4 * Math.sin(t * (2 + danger * 2));
-    this.rimMat.color.setRGB(1.1 * pulse + 0.2, 0.06 * pulse, 0.16 * pulse);
-    this.sporeMat.uniforms.uTime.value = t;
-    for (let i = 0; i < this.pillarMats.length; i++) {
-      const v = 0.5 + 0.5 * Math.sin(t * 1.3 + i * 0.9);
-      this.pillarMats[i].color.setRGB(0.02 + 0.12 * v * danger, 0.1 + 0.1 * v * (1 - danger * 0.6), 0.16 + 0.08 * v);
-    }
-  }
-
-  /** Bio-vascular pillars, membrane arches, outer ground and distant cells for horizon depth. */
-  private buildEnvironment(): void {
-    // outer dark tissue ground so the arena isn't a floating disc
-    const outer = new THREE.Mesh(
-      new THREE.RingGeometry(ARENA_RADIUS + 0.5, 160, 96, 1),
-      new THREE.MeshStandardMaterial({ color: 0x0a0f1e, roughness: 0.95, metalness: 0 }),
-    );
-    outer.rotation.x = -Math.PI / 2;
-    outer.position.y = -0.02;
-    this.scene.add(outer);
-
-    const n = 12;
-    const ringR = ARENA_RADIUS + 5;
-    const shellGeo = new THREE.CylinderGeometry(1.0, 1.5, 20, 12, 1, true);
-    shellGeo.translate(0, 10, 0);
-    const veinGeo = new THREE.CylinderGeometry(0.16, 0.24, 20, 6, 1, true);
-    veinGeo.translate(0, 10, 0);
-    const bulbGeo = new THREE.IcosahedronGeometry(1.6, 1);
-    const shellMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0.03, 0.1, 0.16),
-      transparent: true,
-      opacity: 0.3,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    });
-    const archGeo = new THREE.TorusGeometry(1, 0.28, 8, 40, Math.PI);
-    const archMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0.16, 0.025, 0.07),
-      transparent: true,
-      opacity: 0.45,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      toneMapped: false,
-    });
-    for (let i = 0; i < n; i++) {
-      const a = (i / n) * Math.PI * 2;
-      const x = Math.cos(a) * ringR;
-      const z = Math.sin(a) * ringR;
-      const h = 0.75 + ((i * 7) % 5) * 0.12;
-      const shell = new THREE.Mesh(shellGeo, shellMat);
-      shell.position.set(x, 0, z);
-      shell.scale.set(1, h, 1);
-      shell.rotation.z = Math.sin(i * 1.7) * 0.06;
-      this.scene.add(shell);
-      const vm = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.1, 0.6, 0.8), toneMapped: false });
-      this.pillarMats.push(vm);
-      const vein = new THREE.Mesh(veinGeo, vm);
-      vein.position.copy(shell.position);
-      vein.scale.y = h;
-      vein.rotation.z = shell.rotation.z;
-      this.scene.add(vein);
-      const bulb = new THREE.Mesh(bulbGeo, shellMat);
-      bulb.position.set(x, 20 * h + 0.6, z);
-      this.scene.add(bulb);
-
-      // curved membrane arch to the next pillar (every other gap)
-      if (i % 2 === 0) {
-        const b = ((i + 1) / n) * Math.PI * 2;
-        const mx = (x + Math.cos(b) * ringR) / 2;
-        const mz = (z + Math.sin(b) * ringR) / 2;
-        const half = Math.hypot(Math.cos(b) * ringR - x, Math.sin(b) * ringR - z) / 2;
-        const arch = new THREE.Mesh(archGeo, archMat);
-        arch.position.set(mx, 11 * h, mz);
-        arch.scale.set(half, half * 0.9, 1);
-        arch.rotation.y = -((a + b) / 2) + Math.PI / 2;
-        this.scene.add(arch);
-      }
-    }
-
-    // distant giant cells looming in the fog
-    const cellMat = new THREE.MeshStandardMaterial({ color: 0x1a0c22, emissive: 0x2a0a18, emissiveIntensity: 0.6, roughness: 0.8, flatShading: true });
-    for (let i = 0; i < 9; i++) {
-      const a = (i / 9) * Math.PI * 2 + 0.3;
-      const d = 75 + (i % 3) * 22;
-      const r = 8 + (i % 4) * 4;
-      const cell = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 2), cellMat);
-      cell.position.set(Math.cos(a) * d, r * 0.4 + (i % 2) * 6, Math.sin(a) * d);
-      this.scene.add(cell);
-    }
-  }
-
-  private makeFloorMaterial(): THREE.ShaderMaterial {
-    return new THREE.ShaderMaterial({
-      uniforms: {
-        uTime: { value: 0 },
-        uPlayer: { value: new THREE.Vector2() },
-        uDanger: { value: 0 },
-        uR: { value: ARENA_RADIUS },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vP;
-        varying float vFogDepth;
-        void main() {
-          vP = position.xy;
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          vFogDepth = -mv.z;
-          gl_Position = projectionMatrix * mv;
-        }`,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        uniform vec2 uPlayer;
-        uniform float uDanger;
-        uniform float uR;
-        varying vec2 vP;
-        varying float vFogDepth;
-        float line(float coord, float width) {
-          float w = fwidth(coord) * width;
-          float f = abs(fract(coord - 0.5) - 0.5);
-          return 1.0 - smoothstep(0.0, w, f);
-        }
-        void main() {
-          float r = length(vP);
-          float a = atan(vP.y, vP.x);
-          float rings = line(r / 2.0, 1.2);
-          float spokes = line(a / 6.2831853 * 32.0, 1.2) * smoothstep(4.0, 8.0, r);
-          float pulse = 0.5 + 0.5 * sin(r * 0.55 - uTime * 2.2);
-          vec3 base = mix(vec3(0.014, 0.026, 0.055), vec3(0.07, 0.012, 0.03), smoothstep(8.0, uR, r));
-          vec3 cyan = vec3(0.1, 0.75, 1.0);
-          vec3 crimson = vec3(1.0, 0.1, 0.22);
-          vec3 gridCol = mix(cyan, crimson, clamp(uDanger * smoothstep(6.0, uR, r), 0.0, 1.0));
-          // keep the grid under the bloom threshold so only gameplay objects glow
-          float grid = max(rings, spokes * 0.5) * (0.04 + 0.07 * pulse);
-          float cells = 0.5 + 0.5 * sin(vP.x * 1.3 + sin(vP.y * 0.9 + uTime * 0.3) * 2.0) * sin(vP.y * 1.1 + sin(vP.x * 0.7) * 2.0);
-          vec3 col = base + gridCol * grid + vec3(0.006, 0.014, 0.026) * cells;
-          float pd = length(vP - uPlayer);
-          col += cyan * 0.07 * exp(-pd * pd / 5.0);
-          col += crimson * (0.35 + 0.25 * pulse) * smoothstep(uR - 1.2, uR, r) * (1.0 - smoothstep(uR, uR + 0.6, r));
-          // match scene FogExp2 so the floor melts into the horizon
-          float fog = 1.0 - exp(-0.018 * 0.018 * vFogDepth * vFogDepth);
-          col = mix(col, vec3(0.027, 0.043, 0.094), clamp(fog, 0.0, 1.0));
-          gl_FragColor = vec4(col, 1.0);
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }`,
-    });
-  }
-
-  private makeSporeMaterial(): THREE.ShaderMaterial {
-    return new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 } },
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      vertexShader: /* glsl */ `
-        uniform float uTime;
-        attribute float aSeed;
-        varying float vAlpha;
-        void main() {
-          vec3 p = position;
-          float t = uTime * (0.25 + fract(aSeed * 7.3) * 0.35);
-          p.y = mod(p.y + t * 1.6, 16.0);
-          p.x += sin(t + aSeed * 6.28) * 1.2;
-          p.z += cos(t * 0.8 + aSeed * 4.0) * 1.2;
-          vec4 mv = modelViewMatrix * vec4(p, 1.0);
-          gl_Position = projectionMatrix * mv;
-          gl_PointSize = (1.0 + fract(aSeed * 13.1) * 1.6) * (40.0 / max(1.0, -mv.z));
-          vAlpha = smoothstep(0.0, 2.0, p.y) * (1.0 - smoothstep(12.0, 16.0, p.y)) * exp(-0.0004 * mv.z * mv.z);
-        }`,
-      fragmentShader: /* glsl */ `
-        varying float vAlpha;
-        void main() {
-          float d = length(gl_PointCoord - 0.5);
-          float a = smoothstep(0.5, 0.0, d) * vAlpha;
-          gl_FragColor = vec4(vec3(0.3, 0.9, 0.8) * a * 0.45, a);
-        }`,
-    });
-  }
-
-  private makeSpores(): THREE.Points {
-    const n = 900;
-    const pos = new Float32Array(n * 3);
-    const seed = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const r = Math.sqrt(Math.random()) * 55;
-      pos[i * 3] = Math.cos(a) * r;
-      pos[i * 3 + 1] = Math.random() * 16;
-      pos[i * 3 + 2] = Math.sin(a) * r;
-      seed[i] = Math.random();
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
-    const pts = new THREE.Points(geo, this.sporeMat);
-    pts.frustumCulled = false;
-    return pts;
   }
 }

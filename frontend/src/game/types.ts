@@ -33,6 +33,8 @@ export interface CombatHost {
   floatText(x: number, y: number, z: number, text: string, color: string, size?: number): void;
   addScore(points: number): void;
   shake(amount: number, dirX?: number, dirZ?: number): void;
+  /** Radial knockback on the player (boss phase-transition shockwave). */
+  knockPlayer(fromX: number, fromZ: number, force: number): void;
   hitStop(seconds: number): void;
   readonly playerPos: THREE.Vector3;
   readonly time: number;

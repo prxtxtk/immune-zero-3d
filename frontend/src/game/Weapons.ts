@@ -1,4 +1,4 @@
-﻿import * as THREE from 'three';
+import * as THREE from 'three';
 import { STANCE_COLORS, clamp, type DamageTag } from './types';
 
 /**
@@ -36,8 +36,8 @@ export const STANCES: readonly StanceDef[] = [
     color: STANCE_COLORS[0],
     hpDmg: 15,
     postureDmg: 16,
-    dur: 0.27,
-    activeAt: 0.35,
+    dur: 0.36,
+    activeAt: 0.4,
     arc: (125 * Math.PI) / 180,
     range: 3.7,
     comboLen: 3,
@@ -51,8 +51,8 @@ export const STANCES: readonly StanceDef[] = [
     color: STANCE_COLORS[1],
     hpDmg: 24,
     postureDmg: 40,
-    dur: 0.52,
-    activeAt: 0.48,
+    dur: 0.5,
+    activeAt: 0.4,
     arc: (175 * Math.PI) / 180,
     range: 4.3,
     comboLen: 2,
@@ -66,8 +66,8 @@ export const STANCES: readonly StanceDef[] = [
     color: STANCE_COLORS[2],
     hpDmg: 8,
     postureDmg: 10,
-    dur: 0.15,
-    activeAt: 0.3,
+    dur: 0.2,
+    activeAt: 0.4,
     arc: (95 * Math.PI) / 180,
     range: 3.3,
     comboLen: 4,
@@ -77,11 +77,11 @@ export const STANCES: readonly StanceDef[] = [
   },
 ];
 
-/** AMR tuning (CLAUDE.md Â§5). */
+/** AMR tuning (CLAUDE.md §5). */
 export const RESIST_GAIN_PER_HIT = 2.2;
 export const RESIST_DECAY_PER_SEC = 3.5;
 export const RESIST_THRESHOLD = 60;
-/** Resisted stance posture damage multiplier (â€‘70%). */
+/** Resisted stance posture damage multiplier (‑70%). */
 export const RESISTED_POSTURE_MUL = 0.3;
 export const RESISTED_HP_MUL = 0.6;
 export const EFFECTIVE_POSTURE_MUL = 1.25;
