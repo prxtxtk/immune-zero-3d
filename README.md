@@ -1,12 +1,21 @@
-﻿# Immune Zero 3D
+# Immune Zero 3D
 
 **A Sekiro-style 3D duel game about antimicrobial resistance, with a swarm brain that runs on-device through Intel OpenVINO.**
 
-Built for **Intel "Game for Good 2026" â€” Track 3: Humanity XP** (CMRIT Bengaluru Ã— Intel).
-
-**Play it:** https://immune-zero-3d.vercel.app (hosted mode: in-browser swarm AI). **API:** https://immune-zero-3d-api.onrender.com/api/health, with the leaderboard stored in Neon Postgres. The free Render instance sleeps when idle, so the first leaderboard call can take ~1 min. The OpenVINO engines run only in local Intel mode; see below.
+Built for **Intel "Game for Good 2026" — Track 3: Humanity XP** (CMRIT Bengaluru × Intel).
 
 You are a T-Cell Ronin fighting evolving superbugs with three Phage-Blade stances. Every stance you over-use breeds resistance: above 60%, pathogens grow a matching shield that blunts that stance's posture damage by 70%. You win the way clinicians fight real AMR: rotate your "antibiotics", deflect on the beat, and break the MRSA-Omega Colossus before it adapts.
+
+## Quick start
+
+| Want to… | Do this |
+|---|---|
+| **Play the full Intel version (recommended)** | Download `ImmuneZero3D.exe` (Windows 10/11, ~248 MB, offline) and double-click it. The game, backend and all 5 inference engines run on your PC: the swarm AI through OpenVINO on the Intel CPU and iGPU, the graphics on the Intel iGPU. See [Desktop app](#desktop-app--one-offline-exe-game--backend--all-5-engines). |
+| **Play in a browser, nothing to install** | https://immune-zero-3d.vercel.app (hosted mode: in-browser heuristic swarm; the OpenVINO engines need the exe or local mode) |
+| **Check the API** | https://immune-zero-3d-api.onrender.com/api/health (leaderboard stored in Neon Postgres; the free Render instance sleeps when idle, so the first call can take about a minute) |
+| **Build from source** | [Run it on Windows 11](#run-it-on-windows-11) |
+
+In game: **Tab** opens the Intel dashboard, **B** switches the inference engine mid-fight, **N** runs the 32/64/128-agent stress test.
 
 ---
 
@@ -17,12 +26,12 @@ Bacterial antimicrobial resistance was **directly responsible for an estimated 1
 ## What's in the game
 
 - **Combat:**
-  - 3-hit Phage-Katana combos.
-  - **Perfect Deflect** with RMB (240 ms window, 280 ms in the Emerald stance) and a hit-stop CLANG.
-  - **Mikiri Counter**: dash into a â˜£ thrust.
-  - **Jump** over â˜£ sweeps.
+  - 3-hit Phage-Katana combos; hold LMB and release for an **Iai Flash** dash-cut.
+  - **Perfect Deflect** with RMB (300 ms window, 340 ms in the Emerald stance) and a hit-stop CLANG. The next slash after a deflect is a heavy **Riposte**.
+  - **Mikiri Counter**: dash into a ☣ thrust.
+  - **Jump** over ☣ sweeps.
   - **Lysis Deathblows** on posture-broken foes.
-  - Abilities: Cytokine Shockwave, Phage Whirlwind and Phage Severance.
+  - Abilities: Cytokine Shockwave (R), Phage Whirlwind (C), a per-stance **ultimate** (X: Thousand-Cut Lysis, Sundering Sun, Verdant Tempest) and the **Cytokine Flask** heal (G: 2 charges that refill over time).
 - **AMR twist:** 3 stances (Cyan Broad-Spectrum, Amber Phage-Breaker, Emerald CRISPR-Tempo), each with its own resistance meter. Over-using one breeds pathogens shielded against it.
 - **A 2.5-minute mission:**
   - **Wave 1:** tactical stalkers plus a Horned Elite.
@@ -33,44 +42,57 @@ Bacterial antimicrobial resistance was **directly responsible for an estimated 1
   - **Wave 3:** the **MRSA-Omega Colossus**, with two Deathblow phases.
     - *Phase 1:* shield plates fly off as its posture breaks; delayed heavy slam.
     - *Phase 2:* accelerating 4-hit flurry, Leaping Shockwave Slam, and a **Chromatic AMR Shield** that re-tunes to your current stance every 15 s.
+    - …and a hidden third phase for players who get that far.
 - **Procedural everything:** zero external models, textures or audio. Three.js geometry, a Web Audio synthesizer, instanced particles and half-res bloom.
-- **Intel Dashboard** (Tab): live inference latency, a 60-tick sparkline, live engine switching (PyTorch FP32, OV FP32, OV INT8, OV FP16 iGPU), and a 32 / 64 / 128-agent swarm stress test. All of it is measured, never mocked.
+- **Intel Dashboard** (Tab):
+  - Live inference latency and a 60-tick sparkline.
+  - Live engine switching between PyTorch FP32, OV FP32 CPU, OV INT8 CPU, OV FP16 iGPU and OV INT8 NPU / AUTO.
+  - A 32 / 64 / 128-agent swarm stress test.
+  - The device that runs inference, plus the GPU that renders the game.
+
+  All of it is measured, never mocked.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  subgraph Browser["Browser Â· Vite + TypeScript + Three.js"]
-    G[GameEngine<br/>60 FPS loop Â· bloom Â· camera]
-    SM[SwarmManager<br/>InstancedMesh swarm Â· 20 Hz AI tick<br/>interpolated to 60 FPS]
+  subgraph Browser["Browser · Vite + TypeScript + Three.js"]
+    G[GameEngine<br/>60 FPS loop · bloom · camera]
+    SM[SwarmManager<br/>InstancedMesh swarm · 20 Hz AI tick<br/>interpolated to 60 FPS]
     LH[LocalHeuristicSwarmProvider<br/>flocking / dodging fallback]
     WS[IntelWebSocketSwarmProvider<br/>auto-fallback to heuristic]
-    D[IntelDashboard Â· EndModal]
+    D[IntelDashboard · EndModal]
     G --> SM
     SM --> LH
     SM --> WS
     G --> D
   end
 
-  subgraph Hosted["Mode A Â· Hosted (Vercel + Render free tier)"]
-    API[FastAPI REST<br/>/api/health Â· /api/runs<br/>/api/leaderboard Â· /api/benchmarks]
+  subgraph Hosted["Mode A · Hosted (Vercel + Render free tier)"]
+    API[FastAPI REST<br/>/api/health · /api/runs<br/>/api/leaderboard · /api/benchmarks]
     PG[(Neon / Supabase Postgres)]
     API --> PG
   end
 
-  subgraph Local["Mode B Â· Local Intel laptop (LOCAL_INTEL_MODE=true, offline-capable)"]
+  subgraph Local["Mode B · Local Intel laptop (LOCAL_INTEL_MODE=true, offline-capable)"]
     LAPI[FastAPI REST + WS /ws/swarm]
-    ENC[NumPy grid encoder<br/>BÃ—3Ã—16Ã—16 + 8 scalars]
+    ENC[NumPy grid encoder<br/>B×3×16×16 + 8 scalars]
     ENG{{Live engine switch}}
     PT[PyTorch FP32 CPU]
     OV32[OpenVINO FP32 CPU]
-    OV8[OpenVINO INT8 CPU Â· NNCF PTQ]
+    OV8[OpenVINO INT8 CPU · NNCF PTQ]
     OV16[OpenVINO FP16 Intel iGPU]
+    OVA[OpenVINO INT8 NPU / AUTO<br/>Intel iGPU + CPU only]
     SQL[(SQLite)]
     LAPI --> ENC --> ENG
-    ENG --> PT & OV32 & OV8 & OV16
+    ENG --> PT & OV32 & OV8 & OV16 & OVA
     LAPI --> SQL
   end
+
+  subgraph Exe["Desktop · ImmuneZero3D.exe (PyInstaller, offline)"]
+    L[launcher.py<br/>uvicorn thread · engine warm-up<br/>Edge/Chrome --app window]
+  end
+  L -- "runs Mode B + serves the built frontend" --> LAPI
 
   D -- REST --> API
   D -- REST --> LAPI
@@ -78,10 +100,11 @@ flowchart LR
 ```
 
 - **Mode A (hosted):** the game runs entirely in the browser on the heuristic swarm. The backend only serves REST and the leaderboard. `backend/requirements-hosted.txt` contains **no** `torch` / `openvino` / `nncf` / `onnx`, and `intel_swarm` is imported only inside the `LOCAL_INTEL_MODE` guard (a test enforces both).
+- **Desktop exe:** one process runs Mode B and also serves the built frontend from FastAPI, so the game, API, WebSocket and models all come from `127.0.0.1`.
 - **Mode B (local Intel):** the same frontend connects to `ws://localhost:8000/ws/swarm`. Each 20 Hz tick sends the player, threats and up to 128 agents. The server encodes ego-centric tactical grids, runs a batched **SwarmSpatialPolicy** ConvNet (354,180 params) on the selected engine through `AsyncInferQueue`, and returns per-agent actions plus measured telemetry. If the socket drops, the game falls back to the heuristic and reconnects on its own.
 
 ### ML pipeline (`ml/`)
-Behaviour cloning from a scripted flanking/dodging teacher, then a batched PPO fine-tune on CUDA (RTX 3050, ~7 min). After that: dynamic-batch ONNX â†’ OpenVINO FP32 / FP16 IR â†’ **NNCF INT8** with 200 real encoded calibration batches. INT8 vs FP32 action MAE: **0.0083 mean, 0.0198 worst batch** (target < 0.05).
+Behaviour cloning from a scripted flanking/dodging teacher, then a batched PPO fine-tune on CUDA (RTX 3050, ~7 min). After that: dynamic-batch ONNX → OpenVINO FP32 / FP16 IR → **NNCF INT8** with 200 real encoded calibration batches. INT8 vs FP32 action MAE: **0.0083 mean, 0.0198 worst batch** (target < 0.05).
 
 ## Benchmarks (real, from `docs/benchmarks.csv`)
 
@@ -89,16 +112,16 @@ Measured by `ml/benchmark.py` on the dev laptop (12th Gen Intel Core i5-12500H, 
 
 | Engine | Batch | Mean ms | P95 ms | Agents/s | Speedup vs PyTorch | CPU % | Model MB | Action MAE vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| PyTorch FP32 (CPU) | 64 | 3.876 | 4.428 | 16,510 | 1.00Ã— | 79.9 | 1.421 | 0 |
-| OpenVINO FP32 (CPU) | 64 | 1.951 | 2.879 | 32,811 | 1.99Ã— | 62.0 | 1.436 | 0 |
-| **OpenVINO INT8 (CPU)** | 64 | **1.196** | 1.531 | 53,490 | **3.24Ã—** | 20.6 | 0.399 | 0.0051 |
-| OpenVINO FP16 (UHD iGPU) | 64 | 1.690 | 2.014 | 37,878 | 2.29Ã— | 15.7 | 0.734 | 0.00056 |
-| PyTorch FP32 (CPU) | 128 | 6.209 | 6.947 | 20,617 | 1.00Ã— | 79.1 | 1.421 | 0 |
-| OpenVINO FP32 (CPU) | 128 | 3.452 | 4.242 | 37,081 | 1.80Ã— | 52.4 | 1.436 | 0 |
-| **OpenVINO INT8 (CPU)** | 128 | **1.919** | 2.878 | 66,705 | **3.24Ã—** | 25.4 | 0.399 | 0.00635 |
-| OpenVINO FP16 (UHD iGPU) | 128 | 2.168 | 2.467 | 59,029 | 2.86Ã— | 17.2 | 0.734 | 0.00054 |
+| PyTorch FP32 (CPU) | 64 | 3.876 | 4.428 | 16,510 | 1.00× | 79.9 | 1.421 | 0 |
+| OpenVINO FP32 (CPU) | 64 | 1.951 | 2.879 | 32,811 | 1.99× | 62.0 | 1.436 | 0 |
+| **OpenVINO INT8 (CPU)** | 64 | **1.196** | 1.531 | 53,490 | **3.24×** | 20.6 | 0.399 | 0.0051 |
+| OpenVINO FP16 (UHD iGPU) | 64 | 1.690 | 2.014 | 37,878 | 2.29× | 15.7 | 0.734 | 0.00056 |
+| PyTorch FP32 (CPU) | 128 | 6.209 | 6.947 | 20,617 | 1.00× | 79.1 | 1.421 | 0 |
+| OpenVINO FP32 (CPU) | 128 | 3.452 | 4.242 | 37,081 | 1.80× | 52.4 | 1.436 | 0 |
+| **OpenVINO INT8 (CPU)** | 128 | **1.919** | 2.878 | 66,705 | **3.24×** | 25.4 | 0.399 | 0.00635 |
+| OpenVINO FP16 (UHD iGPU) | 128 | 2.168 | 2.467 | 59,029 | 2.86× | 17.2 | 0.734 | 0.00054 |
 
-**In-game (live, B=64, WebGL rendering on the same laptop):** PyTorch 9.35 ms Â· OV FP32 6.45 ms (1.4Ã—) Â· OV FP16 iGPU 5.32 ms (1.9Ã—) Â· OV INT8 4.18 ms (2.1Ã—). These speedups are lower than the idle bench because the game shares the CPU and iGPU. The dashboard shows these live numbers, not the table.
+**In-game (live, B=64, WebGL rendering on the same laptop):** PyTorch 9.35 ms · OV FP32 6.45 ms (1.4×) · OV FP16 iGPU 5.32 ms (1.9×) · OV INT8 4.18 ms (2.1×). These speedups are lower than the idle bench because the game shares the CPU and iGPU. The dashboard shows these live numbers, not the table.
 
 > This laptop's integrated GPU reports itself as **Intel UHD Graphics** (OpenVINO `GPU.0`), not Iris Xe. The iGPU engine always picks the device whose `DEVICE_TYPE` is integrated, so it never runs on the NVIDIA dGPU (`GPU.1`). The dashboard shows the real `FULL_DEVICE_NAME`.
 
@@ -112,7 +135,7 @@ cd immune-zero-3d
 py -3.11 -m venv .venv
 ```
 
-### Mode A â€” hosted-style (no ML)
+### Mode A — hosted-style (no ML)
 ```powershell
 .venv\Scripts\python.exe -m pip install -r backend\requirements-hosted.txt
 $env:LOCAL_INTEL_MODE='false'; .venv\Scripts\python.exe -m uvicorn backend.main:app --port 8000
@@ -123,7 +146,7 @@ npm --prefix frontend run dev
 ```
 Open http://localhost:5173. The game also runs with no backend at all; only the leaderboard goes offline.
 
-### Mode B â€” local Intel AI (OpenVINO swarm, fully offline)
+### Mode B — local Intel AI (OpenVINO swarm, fully offline)
 ```powershell
 .venv\Scripts\python.exe -m pip install -r backend\requirements-local.txt
 .venv\Scripts\python.exe ml\check_intel_env.py
@@ -141,9 +164,9 @@ $env:LOCAL_INTEL_MODE='true'; .venv\Scripts\python.exe -m uvicorn backend.main:a
 ```powershell
 npm --prefix frontend run dev
 ```
-The HUD switches to **LOCAL INTEL MODE Â· LIVE**. Press **Tab** for the dashboard, **B** to cycle engines, and **N** to cycle the 32/64/128 stress test.
+The HUD switches to **LOCAL INTEL MODE · LIVE**. Press **Tab** for the dashboard, **B** to cycle engines, and **N** to cycle the 32/64/128 stress test.
 
-### Desktop app â€” one offline `.exe` (game + backend + all 5 engines)
+### Desktop app — one offline `.exe` (game + backend + all 5 engines)
 ```powershell
 powershell -ExecutionPolicy Bypass -File build_exe.ps1
 ```
@@ -154,9 +177,39 @@ Double-click the exe and it does the rest:
 - serves the game from the same process, with no network needed;
 - opens a borderless Edge or Chrome `--app` window.
 
-Closing the window stops everything. By default everything runs on Intel: WebGL renders on the Intel integrated GPU, next to the OpenVINO CPU and iGPU engines, and the dashboard shows the render GPU. The game steps its render resolution down (100/85/72/60%) when a weak iGPU can't hold about 60 fps. Start it with `ImmuneZero3D.exe --dgpu` to render on a discrete GPU instead. All 5 engines are warmed up before the window opens, so switching engines never stalls. The leaderboard (SQLite) and the OpenVINO compile cache live in `%LOCALAPPDATA%\ImmuneZero3D`.
+Closing the window stops everything. Other behaviour:
+- **All-Intel by default:** WebGL renders on the Intel integrated GPU, next to the OpenVINO CPU and iGPU engines, and the dashboard shows both devices.
+- **Adaptive resolution:** the game steps its render resolution down (100 / 85 / 72 / 60%) when a weak iGPU can't hold about 60 fps.
+- **Discrete GPU:** run `ImmuneZero3D.exe --dgpu` from a terminal or shortcut to render on a discrete GPU instead.
+- **No engine-switch stalls:** all 5 engines are warmed up before the window opens.
 
-Engines: PyTorch FP32, OV FP32 CPU, OV INT8 CPU, OV FP16 iGPU, and **OV INT8 NPU / AUTO**. That last one uses the Intel NPU when present; otherwise it uses `AUTO` restricted to the Intel iGPU and CPU, so a discrete NVIDIA GPU is never picked.
+**Engines:** PyTorch FP32, OV FP32 CPU, OV INT8 CPU, OV FP16 iGPU, and **OV INT8 NPU / AUTO**. The last one uses the Intel NPU when present. Otherwise it uses `AUTO` restricted to the Intel iGPU and CPU: plain `AUTO` can pick a discrete NVIDIA card, which OpenCL exposes as `GPU.1`, and this version never does.
+
+**Measured with the exe on the dev laptop (i5-12500H + Intel UHD):**
+- Ready about 15–30 s after launch.
+- All 5 engines give correct actions at B = 64 and 128. Median inference at B = 64:
+
+  | Engine | Median infer (ms) |
+  |---|---|
+  | PyTorch FP32 | 3.88 |
+  | OV FP32 CPU | 3.01 |
+  | OV INT8 CPU | 1.98 |
+  | OV FP16 iGPU | 2.23 |
+  | NPU / AUTO (on the UHD iGPU) | 2.78 |
+
+- Every request goes to `127.0.0.1` only.
+
+**Disk use:**
+- The onefile exe unpacks about **670 MB** into `%TEMP%` while running and removes it on a normal exit.
+- `%LOCALAPPDATA%\ImmuneZero3D` holds:
+  - the SQLite leaderboard;
+  - the OpenVINO compile cache (about 50 MB, so the iGPU compiles only once);
+  - the app window's own Edge profile (about 0.5 GB of Edge's caches).
+
+**Troubleshooting:**
+- **"Windows protected your PC":** the exe isn't code-signed. Click *More info → Run anyway*.
+- **No game window after a minute:** the console window prints the URL. Open it, usually http://127.0.0.1:8000, in Edge or Chrome.
+- **Port 8000 is busy:** the exe picks a free port and prints it.
 
 ### Tests
 ```powershell
@@ -166,31 +219,45 @@ $env:LOCAL_INTEL_MODE='false'; .venv\Scripts\python.exe -m pytest tests\test_api
 $env:LOCAL_INTEL_MODE='true'; .venv\Scripts\python.exe -m pytest tests\test_ws_swarm.py -v
 ```
 
+## Repository layout
+
+| Path | What it is |
+|---|---|
+| `frontend/` | Vite + TypeScript + Three.js game: `src/game/` (engine, player, bosses, swarm, FX, audio), `src/ai/` (heuristic + Intel WebSocket swarm providers), `src/ui/` (HUD, Intel dashboard, end screen), `src/api/` (REST client) |
+| `backend/` | FastAPI app (`main.py`), DB (`db.py`, `models.py`), local Intel swarm server (`intel_swarm.py`), pinned hosted/local requirements |
+| `ml/` | Policy model, grid encoder, training env, `train_rl.py`, `export_openvino.py`, `benchmark.py`, `check_intel_env.py` (weights in `ml/models/` are generated, not committed) |
+| `tests/` | `test_api.py` (hosted-safe REST + DB), `test_ws_swarm.py` (all 5 engines over the WebSocket) |
+| `launcher.py`, `build_exe.ps1`, `requirements-exe.txt` | Desktop exe entry point and build |
+| `render.yaml`, `frontend/vercel.json` | Hosted deployment (Render API, Vercel frontend) |
+| `docs/` | `benchmarks.csv` (real measurements), `HANDOFF.md` (build log with every measurement), training/export reports, critic reviews |
+
 ## Deploy (Mode A)
 
-- **Backend â†’ Render:** `render.yaml` is a Blueprint for the free web service (`pip install -r backend/requirements-hosted.txt`, `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`, health check `/api/health`). Set `DATABASE_URL` to a Neon or Supabase Postgres URL; without it the free tier's SQLite is wiped on every deploy. Set `CORS_ORIGINS` to your Vercel URL.
-- **Frontend â†’ Vercel:** import the repo with **Root Directory = `frontend`**; `frontend/vercel.json` handles the build. Set `VITE_API_BASE=https://<your-render-service>.onrender.com`.
+- **Backend → Render:** `render.yaml` is a Blueprint for the free web service (`pip install -r backend/requirements-hosted.txt`, `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`, health check `/api/health`). Set `DATABASE_URL` to a Neon or Supabase Postgres URL; without it the free tier's SQLite is wiped on every deploy. Set `CORS_ORIGINS` to your Vercel URL.
+- **Frontend → Vercel:** import the repo with **Root Directory = `frontend`**; `frontend/vercel.json` handles the build. Set `VITE_API_BASE=https://<your-render-service>.onrender.com`.
 
 ## Controls
 
 | Input | Action |
 |---|---|
 | Mouse / WASD | Look / move (click the canvas to capture the mouse, Esc releases it) |
-| LMB | Slash combo Â· Deathblow on a broken foe Â· plunge slam mid-air |
+| LMB | Slash combo · Deathblow on a broken foe · plunge slam mid-air |
 | RMB | Guard; tap on impact to **Deflect** |
-| Shift | Dash (i-frames); into a â˜£ thrust = **Mikiri** |
-| Space | Jump (clears â˜£ sweeps and shockwaves) |
-| 1 / 2 / 3 Â· Q / E Â· Wheel | Switch stance |
+| Shift | Dash (i-frames); into a ☣ thrust = **Mikiri** |
+| Space | Jump (clears ☣ sweeps and shockwaves) |
+| 1 / 2 / 3 · Q / E · Wheel | Switch stance |
 | F / MMB | Lock-on |
-| R Â· C Â· X | Shockwave Â· Whirlwind Â· Phage Severance |
+| R · C · X | Shockwave · Whirlwind · Phage Severance |
 | G | Cytokine Flask heal (+35 HP, 2 charges, each refills in 20 s) |
-| Tab Â· B Â· N Â· M | Intel Dashboard Â· cycle engine Â· cycle stress test Â· mute |
+| Tab · B · N · M | Intel Dashboard · cycle engine · cycle stress test · mute |
 
 ## Honest notes
 
 - **AI-assisted development:** this project was built by a solo developer working with **Claude Code** (Anthropic) as a pair programmer: code generation, refactors, test writing, and browser-driven QA of the game. Design decisions, hardware runs and the final review are the developer's. Every benchmark and latency number in this repo and in the dashboard is measured on real hardware (`time.perf_counter`, `psutil`); none are mocked or hand-entered.
-- **The trained policy roughly matches its scripted teacher; it doesn't beat it.** Fixed-seed eval reward is âˆ’0.0018 for PPO vs +0.0006 for the teacher. PPO charges less suicidally but takes slightly more hits. The point of the Intel showcase is running a real batched ConvNet policy for 32â€“128 agents at 20 Hz on-device, not superhuman AI.
-- **Not yet verified:** a full hands-on balance pass on the bosses (see `docs/GAMER_CRITIQUE.md`), and FPS on an Iris Xe-only machine.
+- **The trained policy roughly matches its scripted teacher; it doesn't beat it.** Fixed-seed eval reward is −0.0018 for PPO vs +0.0006 for the teacher. PPO charges less suicidally but takes slightly more hits. The point of the Intel showcase is running a real batched ConvNet policy for 32–128 agents at 20 Hz on-device, not superhuman AI.
+- **Rendering on Intel UHD is GPU-bound.** On the dev laptop's Intel UHD (single-channel memory, 144 Hz panel) the exe holds about 45–65 fps in combat, with the resolution scaler at 60%. On the RTX 3050 (`--dgpu`) the same build holds 141–144 fps. Iris Xe (dual-channel) should land between the two; this has not been measured.
+- **The NPU path is untested on real NPU hardware.** The dev laptop has no NPU, so `openvino_npu_or_auto` has only been exercised through its AUTO branch. The engine isn't in the offline benchmark table; its live numbers are under [Desktop app](#desktop-app--one-offline-exe-game--backend--all-5-engines).
+- **Not yet verified:** a full hands-on balance pass on the bosses (see `docs/GAMER_CRITIQUE.md` and `docs/GAMER_CRITIQUE_2.md`), and the exe on a fresh PC with no developer tools installed.
 
 ## Licenses
 
@@ -205,6 +272,9 @@ Third-party components (all used unmodified, via package managers):
 | OpenVINO, NNCF, ONNX | Apache-2.0 |
 | psycopg 3 | LGPL-3.0 (dynamically linked library) |
 | pytest, HTTPX | MIT / BSD-3-Clause |
+| PyInstaller (packages the exe; not linked into the game) | GPL-2.0 with the bootloader exception, which permits distributing the exe |
+
+The exe opens the user's own Microsoft Edge or Google Chrome; no browser is bundled.
 
 No third-party art, models or audio are included: all geometry, shaders and sounds are generated procedurally in code.
 
