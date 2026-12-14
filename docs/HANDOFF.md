@@ -4,6 +4,54 @@ Updated after every slice. Newest entry on top.
 
 ---
 
+## ▶ CURRENT STATUS (2026-12-14)
+
+### 1. Latest commit & completed slices
+- **HEAD:** `bc5551f` · tag **`polish-1`** (branch `main`, local only — no remote configured).
+- Done: `slice-0` → `slice-1a` → `slice-1a2` → `slice-1a3` → `slice-1b` → `slice-1c` → `slice-2` → `slice-3` → `85f6ac6` (dashboard hint fix) → `polish-1`.
+- **Pending: Slice 4** — `frontend/vercel.json`, `render.yaml`, `README.md` (Mermaid diagram + table from `docs/benchmarks.csv`), clean hosted start + fresh-clone smoke check.
+
+### 2. Files modified in the latest work (`polish-1`)
+`frontend/src/game/`: `Arena.ts` (new), `Boss.ts`, `GameEngine.ts`, `Models.ts`, `Player.ts`, `SwarmManager.ts`, `ParticleFX.ts`, `Weapons.ts`, `AudioSynth.ts`, `types.ts` · `frontend/src/ui/HudOverlay.ts` · `frontend/src/style.css` · `docs/HANDOFF.md`.
+`/backend`, `/ml`, `/tests` and the `/ws/swarm` contract are unchanged since `slice-3`.
+
+### 3. Known bugs / pending tweaks
+- **Not play-tested by hand:** new slash timings (Cyan 0.36 / Amber 0.50 / Emerald 0.20 s), Vanguard duel balance, mouse-look sensitivity, overall difficulty.
+- **FPS on Intel UHD alone not measured** (browser-pane numbers: 143 FPS empty, 134.7 FPS with 128 swarmers; pane GPU unconfirmed). A hidden pane throttles to 30 FPS — measure with it visible.
+- **Trained policy ≈ teacher, not better** (eval reward −0.0018 vs +0.0006; more hits taken). Optional: longer PPO run.
+- **CLAUDE.md drift:** §5 still says FOV 48 / top-down camera / bloom 0.9·0.4·0.22 / "Iris Xe"; the game now uses the third-person camera, bloom 0.42·0.35·0.72, and this laptop's iGPU reports as **Intel UHD (GPU.0)**. Update the spec or README wording in Slice 4.
+- `Weapons.spawnSlash` (ground crescent) is now unused dead code — safe to delete.
+- Dashboard buttons need **Esc** (frees the mouse) before clicking; **B** / **N** hotkeys work while captured.
+- Starlette prints a harmless `httpx` deprecation warning in pytest.
+- Encoder worst case (128 agents × 32 threats) is 5.3 ms (> 2 ms target); realistic loads ≤ 1.95 ms.
+- Editing tip: never bulk-edit sources with PowerShell `Get-Content`/`Set-Content` (it caused ☣ → "â˜£" mojibake); grep `â|Ã|Â` after scripted edits.
+
+### 4. Exact Windows commands (PowerShell, repo root `C:\Users\Prateek\Desktop\immune-zero-3d`)
+```powershell
+# Frontend (Vite dev server -> http://localhost:5173)
+npm --prefix frontend install
+npm --prefix frontend run dev
+npm --prefix frontend run build            # verification: tsc + vite, must exit 0
+
+# Backend — hosted mode (REST + SQLite, no ML)
+$env:LOCAL_INTEL_MODE='false'; .venv\Scripts\python.exe -m uvicorn backend.main:app --port 8000
+
+# Backend — local Intel mode (adds WS /ws/swarm with 4 engines)
+$env:LOCAL_INTEL_MODE='true'; .venv\Scripts\python.exe -m uvicorn backend.main:app --port 8000
+
+# Tests
+$env:LOCAL_INTEL_MODE='false'; .venv\Scripts\python.exe -m pytest tests\test_api.py -v        # 24 tests
+$env:LOCAL_INTEL_MODE='true';  .venv\Scripts\python.exe -m pytest tests\test_ws_swarm.py -v   # 11 tests, needs ml/models
+
+# ML pipeline (only if ml/models/ is missing — models are gitignored)
+.venv\Scripts\python.exe ml\check_intel_env.py
+.venv\Scripts\python.exe -m ml.train_rl
+.venv\Scripts\python.exe -m ml.export_openvino
+.venv\Scripts\python.exe -m ml.benchmark
+```
+
+---
+
 ## polish-1 — Grounded visuals, martial-arts animation, 2 bosses, 3 morphing arenas  ✅ (2026-12-14)
 
 **Verify:** `cd frontend; npm run build` → exit 0, zero TypeScript errors. Frontend-only (`/backend`, `/ml`, `/ws/swarm` untouched).
