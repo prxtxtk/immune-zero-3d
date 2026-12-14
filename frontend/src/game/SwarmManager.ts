@@ -403,6 +403,16 @@ export class SwarmManager {
         (this.state[i] === S_CHASE || this.state[i] === S_RECOVER) &&
         Math.random() < 0.45
       ) {
+        if (!ev.iai && !ev.riposte && Math.random() < 0.4) {
+          // Elite Duelist parry-counter: a clean parry and an instant (deflectable) riposte of its own
+          this.fx.spray(this.x[i], 1.3, this.z[i], -dx, -dz, 12, 0xffd34d, 12);
+          this.audio.clang();
+          if (!textR) host.floatText(this.x[i], 2.4, this.z[i], 'PARRIED — COUNTER!', '#ffd34d', 15);
+          textR = true;
+          this.beginWindup(i, 0.3, 1);
+          out.hits++;
+          continue;
+        }
         this.posture[i] += s.postureDmg * 0.55;
         this.postureIdle[i] = 0;
         this.fx.spray(this.x[i], 1, this.z[i], -dx, -dz, 6, 0xfff2b0, 8);

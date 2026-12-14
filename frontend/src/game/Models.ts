@@ -118,11 +118,15 @@ export function buildEliteGeometry(): THREE.BufferGeometry {
 
 // ------------------------------------------------------------------ blade-ribbon trail
 
-const TRAIL_N = 10;
+const TRAIL_N = 30;
+/** samples inserted per frame: the arc between two frames is interpolated, so fast swings stay round */
+const TRAIL_SUB = 3;
 
 /**
  * Sleek translucent ribbon swept between a blade's base and tip over the last few frames.
- * Normal blending with per-vertex alpha (max 0.32) so it reads as a fast, muted smear — never a flash.
+ * Each frame is sub-sampled along the swing (tip direction re-normalised around the hilt so the
+ * in-between samples follow the blade's arc, not a straight chord). Normal blending, tapered alpha,
+ * whitening toward the newest edge.
  */
 export class BladeTrail {
   readonly mesh: THREE.Mesh;
@@ -164,16 +168,46 @@ export class BladeTrail {
       }
       this.primed = true;
     }
-    this.base.copyWithin(3, 0, (TRAIL_N - 1) * 3);
-    this.tip.copyWithin(3, 0, (TRAIL_N - 1) * 3);
-    this.power.copyWithin(1, 0, TRAIL_N - 1);
-    this.base[0] = b.x;
-    this.base[1] = b.y;
-    this.base[2] = b.z;
-    this.tip[0] = t.x;
-    this.tip[1] = t.y;
-    this.tip[2] = t.z;
-    this.power[0] = power;
+    // previous newest sample (start of this frame's arc)
+    const pbx = this.base[0];
+    const pby = this.base[1];
+    const pbz = this.base[2];
+    const ptx = this.tip[0] - pbx;
+    const pty = this.tip[1] - pby;
+    const ptz = this.tip[2] - pbz;
+    const plen = Math.hypot(ptx, pty, ptz) || 1;
+    const ctx = t.x - b.x;
+    const cty = t.y - b.y;
+    const ctz = t.z - b.z;
+    const clen = Math.hypot(ctx, cty, ctz) || 1;
+    const p0 = this.power[0];
+    this.base.copyWithin(3 * TRAIL_SUB, 0, (TRAIL_N - TRAIL_SUB) * 3);
+    this.tip.copyWithin(3 * TRAIL_SUB, 0, (TRAIL_N - TRAIL_SUB) * 3);
+    this.power.copyWithin(TRAIL_SUB, 0, TRAIL_N - TRAIL_SUB);
+    for (let s = 0; s < TRAIL_SUB; s++) {
+      // s = 0 is the newest (this frame); higher s steps back toward last frame
+      const k = 1 - s / TRAIL_SUB;
+      const bx = pbx + (b.x - pbx) * k;
+      const by = pby + (b.y - pby) * k;
+      const bz = pbz + (b.z - pbz) * k;
+      // blade direction: lerp then re-normalise to the interpolated length → follows the arc
+      let dx = ptx / plen + (ctx / clen - ptx / plen) * k;
+      let dy = pty / plen + (cty / clen - pty / plen) * k;
+      let dz = ptz / plen + (ctz / clen - ptz / plen) * k;
+      const dl = Math.hypot(dx, dy, dz) || 1;
+      const L = plen + (clen - plen) * k;
+      dx = (dx / dl) * L;
+      dy = (dy / dl) * L;
+      dz = (dz / dl) * L;
+      const o = s * 3;
+      this.base[o] = bx;
+      this.base[o + 1] = by;
+      this.base[o + 2] = bz;
+      this.tip[o] = bx + dx;
+      this.tip[o + 1] = by + dy;
+      this.tip[o + 2] = bz + dz;
+      this.power[s] = p0 + (power - p0) * k;
+    }
     for (let i = 0; i < TRAIL_N; i++) {
       const o = i * 6;
       this.pos[o] = this.base[i * 3];
@@ -182,17 +216,19 @@ export class BladeTrail {
       this.pos[o + 3] = this.tip[i * 3];
       this.pos[o + 4] = this.tip[i * 3 + 1];
       this.pos[o + 5] = this.tip[i * 3 + 2];
-      const fade = this.power[i] * Math.pow(1 - i / TRAIL_N, 1.6);
+      const age = i / TRAIL_N;
+      const fade = this.power[i] * Math.pow(1 - age, 1.8);
+      // the newest edge whitens (hot leading edge), older samples keep the stance tint
+      const w = Math.max(0, 1 - age * 4) * 0.55;
       const c = i * 8;
-      // tapered: transparent near the hilt, 0.32 at the tip
       this.col[c] = color.r;
       this.col[c + 1] = color.g;
       this.col[c + 2] = color.b;
-      this.col[c + 3] = 0.04 * fade;
-      this.col[c + 4] = color.r;
-      this.col[c + 5] = color.g;
-      this.col[c + 6] = color.b;
-      this.col[c + 7] = 0.32 * fade;
+      this.col[c + 3] = 0.03 * fade;
+      this.col[c + 4] = color.r + (1 - color.r) * w;
+      this.col[c + 5] = color.g + (1 - color.g) * w;
+      this.col[c + 6] = color.b + (1 - color.b) * w;
+      this.col[c + 7] = 0.42 * fade;
     }
     (this.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (this.geo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
@@ -251,9 +287,16 @@ function lerpBody(out: BodyPose, a: BodyPose, b: BodyPose, k: number): BodyPose 
   return out;
 }
 
-const easeOutQuad = (k: number) => 1 - (1 - k) * (1 - k);
 const easeOutCubic = (k: number) => 1 - Math.pow(1 - k, 3);
-const easeInOutCubic = (k: number) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
+const smoothstep = (k: number) => k * k * (3 - 2 * k);
+/** strike: a short ease-in then a violent snap (most of the arc in the middle third) */
+const easeSnap = (k: number) => (k < 0.3 ? 0.6 * k * k : k < 0.75 ? 0.054 + ((k - 0.3) / 0.45) * 0.86 : 0.914 + (1 - Math.pow(1 - (k - 0.75) / 0.25, 2)) * 0.086);
+/** follow-through: slight overshoot past the end pose, then settle (weight) */
+const easeOutBack = (k: number) => {
+  const c1 = 1.4;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2);
+};
 
 function damp(cur: number, target: number, rate: number, dt: number): number {
   return cur + (target - cur) * (1 - Math.exp(-rate * dt));
@@ -352,6 +395,16 @@ export class PlayerModel {
   private stride = 0;
   private readonly cur: BodyPose = P({});
   private readonly tmp: BodyPose = P({});
+  /** pose captured at the start of each slash: the coil blends from here (no snap when chaining) */
+  private readonly slashFrom: BodyPose = P({});
+  private prevSlash = -1;
+  private prevCombo = -1;
+  private readonly swooshPivot = new THREE.Group();
+  private readonly swoosh: THREE.Mesh;
+  private readonly swooshMat: THREE.MeshBasicMaterial;
+  private swooshT = 1;
+  private swooshScale = 1;
+  private readonly white = new THREE.Color(1, 1, 1);
   private scarfLift = 0;
   private scarfSway = 0;
   private readonly vB = new THREE.Vector3();
@@ -513,7 +566,57 @@ export class PlayerModel {
     scene.add(this.ground);
 
     this.trail = new BladeTrail(scene);
+
+    // anime swoosh: a crescent of light in the plane of each cut (bright outer edge, comet tail)
+    const arc = new THREE.RingGeometry(1.15, 2.55, 40, 2, -Math.PI / 2 - 1.25, 2.5);
+    arc.rotateX(-Math.PI / 2); // lie in the horizontal plane; the arc spans the character's front
+    const n = arc.attributes.position.count;
+    const rgba = new Float32Array(n * 4);
+    const pa = arc.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < n; i++) {
+      const x = pa.getX(i);
+      const z = pa.getZ(i);
+      const r = Math.hypot(x, z);
+      const radial = Math.pow(Math.min(1, Math.max(0, (r - 1.15) / 1.4)), 2.2); // bright at the outer edge
+      const th = Math.atan2(-z, x); // ring angle
+      const along = Math.min(1, Math.max(0, (th - (-Math.PI / 2 - 1.25)) / 2.5)); // 0 tail → 1 head
+      const a = radial * Math.pow(along, 1.6);
+      rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = 1;
+      rgba[i * 4 + 3] = a;
+    }
+    arc.setAttribute('color', new THREE.BufferAttribute(rgba, 4));
+    this.swooshMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    this.swoosh = new THREE.Mesh(arc, this.swooshMat);
+    this.swoosh.renderOrder = 6;
+    this.swooshPivot.position.set(0, 1.3, 0.15);
+    this.swooshPivot.add(this.swoosh);
+    this.swoosh.visible = false;
+    this.root.add(this.swooshPivot);
     scene.add(this.root);
+  }
+
+  /**
+   * Fire the swoosh for combo cut `combo` (A high-right→low-left, B rising, C flat heavy).
+   * Mirrored so the bright head always leads in the direction of the swing.
+   */
+  private startSwoosh(combo: number, color: THREE.Color): void {
+    const c = combo % 3;
+    this.swooshT = 0;
+    this.swoosh.visible = true;
+    // roll the cut plane about the forward axis; mirror for right→left vs left→right
+    // A and B share the diagonal plane (right side high) and differ only in direction (mirror)
+    this.swooshPivot.rotation.set(c === 2 ? 0.08 : 0.15, 0, c === 0 ? -0.75 : c === 1 ? -0.62 : 0.05);
+    this.swoosh.scale.set(c === 1 ? -1 : 1, 1, 1);
+    this.swooshScale = c === 2 ? 1.12 : 1;
+    this.swooshMat.color.copy(color).lerp(this.white, 0.35).multiplyScalar(1.6);
   }
 
   setStanceColor(c: THREE.Color): void {
@@ -552,11 +655,29 @@ export class PlayerModel {
       const v = SLASH[a.combo % 3];
       const [pc, ps] = SLASH_PHASES;
       const p = a.slash;
-      if (p < pc) lerpBody(this.tmp, CHUDAN, v[0], easeOutQuad(p / pc));
-      else if (p < pc + ps) lerpBody(this.tmp, v[0], v[1], easeInOutCubic((p - pc) / ps));
-      else lerpBody(this.tmp, v[1], v[2], easeOutCubic((p - pc - ps) / (1 - pc - ps)));
+      // a new slash began (fresh, or chained off the previous one): coil from wherever the body IS
+      if (this.prevSlash < 0 || p < this.prevSlash - 0.05 || a.combo !== this.prevCombo) {
+        for (const k of KEYS) this.slashFrom[k] = this.cur[k];
+      }
+      // swoosh fires the instant the blade snaps through
+      if (p >= pc && (this.prevSlash < pc || a.combo !== this.prevCombo)) this.startSwoosh(a.combo, a.stanceColor);
+      if (p < pc) lerpBody(this.tmp, this.slashFrom, v[0], smoothstep(p / pc)); // gentle start, settles into the coil
+      else if (p < pc + ps) lerpBody(this.tmp, v[0], v[1], easeSnap((p - pc) / ps));
+      else lerpBody(this.tmp, v[1], v[2], easeOutBack((p - pc - ps) / (1 - pc - ps)));
       target = this.tmp;
       direct = true;
+    }
+    this.prevSlash = a.slash;
+    this.prevCombo = a.slash >= 0 ? a.combo : -1;
+    // swoosh: sweeps ~0.5 rad along the cut while expanding and fading (0.2 s)
+    if (this.swoosh.visible) {
+      this.swooshT += dt / 0.2;
+      const k = Math.min(1, this.swooshT);
+      this.swoosh.rotation.y = (this.swoosh.scale.x > 0 ? 1 : -1) * (0.45 - k * 0.6);
+      const s = this.swooshScale * (0.88 + 0.22 * easeOutCubic(k));
+      this.swoosh.scale.set(Math.sign(this.swoosh.scale.x) * s, 1, s);
+      this.swooshMat.opacity = k < 0.25 ? k / 0.25 : Math.pow(1 - (k - 0.25) / 0.75, 1.5);
+      if (k >= 1) this.swoosh.visible = false;
     }
     if (a.whirl >= 0) {
       target = WHIRL;

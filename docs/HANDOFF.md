@@ -7,7 +7,7 @@ Updated after every slice. Newest entry on top.
 ## ▶ CURRENT STATUS (2026-12-14)
 
 ### 1. Latest commit & completed slices
-- **HEAD:** tag **`polish-apotheosis`** (branch `main`, remote `origin` = github.com/prxtxtk/immune-zero-3d).
+- **HEAD:** tag **`polish-parry`** (branch `main`, remote `origin` = github.com/prxtxtk/immune-zero-3d).
 - Done: `slice-0` → `slice-1a` → `slice-1a2` → `slice-1a3` → `slice-1b` → `slice-1c` → `slice-2` → `slice-3` → `85f6ac6` (dashboard hint fix) → `polish-1` → `polish-bosses` → `polish-critique` → `polish-critique-2` → **`slice-4`**. **All slices in CLAUDE.md §9 are complete.**
 - **Deployed (2026-12-14):** GitHub https://github.com/prxtxtk/immune-zero-3d (public, MIT) · frontend https://immune-zero-3d.vercel.app (Vercel project `immune-zero-3d`, root `frontend`, `VITE_API_BASE` = Render URL, Vercel GitHub app installed → **auto-deploys on push to main**) · API https://immune-zero-3d-api.onrender.com (Render Blueprint `immune-zero-3d` from the public repo URL, `CORS_ORIGINS=https://immune-zero-3d.vercel.app`; **not** Git-connected → redeploy with *Manual Deploy* after backend changes).
 - **Still open:** Render `DATABASE_URL` is empty → SQLite, wiped on every redeploy/restart. Create a Neon project and paste its connection string into Render → Environment → `DATABASE_URL` yourself (it contains the DB password).
@@ -51,6 +51,45 @@ $env:LOCAL_INTEL_MODE='true';  .venv\Scripts\python.exe -m pytest tests\test_ws_
 .venv\Scripts\python.exe -m ml.export_openvino
 .venv\Scripts\python.exe -m ml.benchmark
 ```
+
+---
+
+## polish-parry — parry fixes, adaptive mini-bosses, stance ultimates, smoother slashes  ✅ (2026-12-14)
+
+**Verify:** `npm --prefix frontend run build` → exit 0. Frontend-only.
+
+### Parry bugs found and fixed (`Player.ts`)
+1. **Quick taps were lost:** guard read `isDown('Mouse2')` each frame, so a tap that went down and up between frames never opened a window. Now the press comes from the input buffer and the guard stays up ≥ 0.3 s after any press (tap = full window). A left-click cancels a tap-held guard instantly, so deflect → riposte flows.
+2. **The anti-mash penalty punished correct play:** any re-press within 0.38 s shrank the window (240 → 156 → 72 ms), so the 3rd deflect of a kunai volley (0.34 s apart) was near-impossible. Now only a re-press after a *whiffed* press (no deflect or block) adds penalty (0.25, max 0.5), and every successful deflect resets it.
+3. **Facing lottery:** a correctly timed press failed if the smoothed yaw hadn't turned toward a blink-behind attacker yet. A **perfect deflect now works from any side** (the blade snaps to the attacker); a late, *held* guard still only covers the 200° front. The guard also snaps to the lock or camera on every press.
+Verified: micro-tap (down+up same tick) → deflect; 3 presses 0.34 s apart with impact 120 ms after each → deflect ×3; from directly behind → deflect; whiff-spam → penalty 0.25; held guard late: front = guard, behind = hit.
+
+### Adaptive mini-bosses (`Boss.ts`, `SwarmManager.ts`)
+The Vanguard keeps decaying "reads" of your habits and counters them, announcing each adaptation once (`ADAPTS: …`):
+- slash spam → **parry-counter** (chance 10 % + 7 %/recent swing, up to 60 %; +10 % in Twin-Fang): PARRIED, hit-stop, an instant 0.26 s counter-cut. Iai Flash and ripostes can't be parried. Plus more Kasumi counter stances.
+- clean deflecting → **rhythm break**: wind-ups jitter (×0.8–0.9 or ×1.15–1.45, cue rings stay exact); held combos and combo→thrust follow-ups weighted up.
+- dash spam → **Whirling Crescent** (a new perilous sweep: jump it) + held combos.
+- jumping → **Rising Swallow** anti-air cut (0.22 s).
+- keeping away → **Shadow-Kunai Fan** (5 needles at once) + more blinks.
+- Twin-Fang below 50 % HP → **Ronin Shades** (2 elite duelists join).
+- posture recovers faster (22/s) — it has to be broken with sustained pressure.
+- **Elite Duelists** (wave 1): 40 % of their blocks become a parry + instant counter-cut.
+Verified: 5/12 spam slashes parried; Crescent present in the dash-habit table; Kunai Fan when keeping away; Rising Swallow vs a jumper; 2 shades spawned; all call-outs shown.
+
+### Stance ultimates (`GameEngine.ts`) — X fires the ultimate of your current stance
+- **Cyan · 千 THOUSAND-CUT LYSIS** (as before).
+- **Amber · ☀ SUNDERING SUN:** rise 7.5 u over the target into a darkening sky with the blade overhead → a colossal light-blade crashes down from the sky → burning 4-line star-scar on the floor; crushes 55 % of every boss's posture bar (and 120 swarm posture) before the true-damage blast, plus a bigger impact frame and shake. Verified: Colossus 760 → 610 HP and posture 0 → 197/280.
+- **Emerald · ✿ VERDANT TEMPEST:** 24 hyper-speed micro-cuts in a tightening helix around the target → an emerald cyclone of light pillars → detonation, **+30 HP**, and an extra −25 % AMR on top of the usual −35 %. Verified: 150 dmg, player 40 → 70 HP, resist 50/40/70 → 0/0/10.
+- **Bug fixed:** the detonation called `releaseSeverance` twice (once at the centre, once at the player), so every ultimate dealt double damage (300) and consumed the gauge twice. Now one blast = 150.
+
+### Slash animation (`Models.ts`)
+- **No more snapping between combo cuts:** each slash coils from the body's *current* pose (captured at slash start) instead of the neutral CHUDAN, with a smoothstep coil, a new "snap" strike curve (short ease-in → violent middle → settle) and an overshoot-and-settle follow-through (easeOutBack).
+- **Trail:** 30 samples, sub-sampled 3× per frame with the tip re-normalised around the hilt so the in-between samples follow the arc (round instead of polygonal), a whitening hot leading edge, alpha 0.42.
+- **Anime swoosh crescent** on every cut: a comet-gradient arc of light in the plane of the cut (A and B diagonals mirrored, C flat and wider), sweeping ~0.5 rad while it expands and fades over 0.2 s, stance-tinted.
+Verified: 3 swooshes for a 3-hit chain, no joint jump at chain boundaries (the largest per-frame changes are inside the intentional strike snap), slow-mo screenshot of the amber crescent.
+
+### Not verified
+Hands-on feel of the new parry timing and the adaptive Vanguard by a human; audio by ear.
 
 ---
 

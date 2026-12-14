@@ -22,8 +22,10 @@ const JUMP_TIME = 0.45; // airtime
 const JUMP_HEIGHT = 2.1;
 const MAX_HP = 100;
 const MAX_POSTURE = 100;
-/** cos(100°): perfect deflect/guard covers a 200° frontal arc. */
+/** cos(100°): a HELD guard covers a 200° frontal arc (a perfect deflect works from any side). */
 const GUARD_ARC_COS = Math.cos((100 * Math.PI) / 180);
+/** A tap keeps the guard up at least this long, so the full deflect window is always live. */
+const GUARD_TAP_HOLD = 0.3;
 
 export const SHOCKWAVE_COOLDOWN = 8;
 export const WHIRL_COOLDOWN = 6;
@@ -72,6 +74,10 @@ export class Player {
   private guardStart = 0; // sim time
   private lastGuardPress = -10;
   private deflectPenalty = 0;
+  /** guard stays up this long after a press even if the button was already released (tap = parry) */
+  private guardHoldT = 0;
+  /** did the current guard press make contact (deflect / block)? */
+  private lastPressContact = false;
   private dashT = 0;
   private dashCd = 0;
   readonly dashDir = new THREE.Vector2();
@@ -210,6 +216,8 @@ export class Player {
     this.runT = this.stepT = this.bank = 0;
     this.sprinting = this.ultCutting = false;
     this.lmbHoldT = this.iaiT = this.iaiCharge = this.riposteT = 0;
+    this.guardHoldT = this.deflectPenalty = 0;
+    this.lastPressContact = false;
     this.iaiReadyFired = false;
     this.model.root.visible = true;
     this.model.trail.reset();
@@ -264,20 +272,29 @@ export class Player {
       mz /= ml;
     }
 
-    // --- guard / deflect (Right-Click): ALWAYS cancels slash wind-up / recovery instantly
-    const wantGuard = canAct && input.isDown('Mouse2') && this.dashT <= 0;
+    // --- guard / deflect (Right-Click): ALWAYS cancels slash wind-up / recovery instantly.
+    // A *press* is read from the input buffer (not just "is it held this frame"), so a crisp tap that
+    // goes down and up between two frames still opens a full deflect window: the guard is held for at
+    // least GUARD_TAP_HOLD after every press, even if the button is already released.
+    this.guardHoldT = Math.max(0, this.guardHoldT - dt);
+    const pressed = canAct && this.dashT <= 0 && input.consume('Mouse2', 0.15);
+    if (pressed) this.guardHoldT = GUARD_TAP_HOLD;
+    const wantGuard = canAct && this.dashT <= 0 && (input.isDown('Mouse2') || this.guardHoldT > 0);
     if (wantGuard && (this.slashT > 0 || this.whirlT > 0)) {
       this.slashT = 0;
       this.slashFired = true;
       this.whirlT = 0;
       this.comboWindow = 0;
     }
-    if (wantGuard && !this.guarding) {
-      // anti-mash: re-pressing quickly shrinks the perfect-deflect window
-      this.deflectPenalty = this.time - this.lastGuardPress < 0.38 ? Math.min(0.7, this.deflectPenalty + 0.35) : 0;
+    if (pressed || (wantGuard && !this.guarding)) {
+      // fair anti-mash: only a re-press after a *whiffed* press (nothing deflected or blocked) shrinks
+      // the window — rapid correct deflects (kunai volleys, flurries) are never punished
+      const quick = this.time - this.lastGuardPress < 0.3;
+      this.deflectPenalty = quick && !this.lastPressContact ? Math.min(0.5, this.deflectPenalty + 0.25) : 0;
+      this.lastPressContact = false;
       this.guardStart = this.time;
       this.lastGuardPress = this.time;
-      if (lockYaw === null) this.yaw = camYaw;
+      this.yaw = lockYaw ?? camYaw; // snap the guard to the threat immediately
     }
     this.guarding = wantGuard;
 
@@ -289,6 +306,7 @@ export class Player {
       this.dashCd = DASH_COOLDOWN;
       this.slashT = 0;
       this.guarding = false;
+      this.guardHoldT = 0;
       for (let i = 0; i < 3; i++) this.ghostT[i] = -i * 0.05;
       this.onDash();
     }
@@ -319,6 +337,12 @@ export class Player {
     if (canAct && this.airT <= 0 && this.dashT <= 0 && input.consume('Space', 0.12)) {
       this.airT = JUMP_TIME;
       this.onJump();
+    }
+
+    // a tap-held guard (button already released) yields instantly to an attack: deflect → riposte flows
+    if (this.guarding && !input.isDown('Mouse2') && input.peek('Mouse0', 0.2)) {
+      this.guardHoldT = 0;
+      this.guarding = false;
     }
 
     // --- slash / plunge / deathblow (Left-Click)
@@ -568,15 +592,21 @@ export class Player {
     if (kind === 'bolt' && this.y > 1.3) return 'evade';
 
     if (this.guarding) {
+      // perfect deflect: correct timing wins from ANY side (the blade whips round to meet it) —
+      // blink-behind attacks are a timing test, not a camera-angle lottery
+      const window = STANCES[stance].deflectWindow * (1 - this.deflectPenalty);
+      if (this.time - this.guardStart <= window) {
+        this.posture = Math.min(MAX_POSTURE - 1, this.posture + postureDmg * 0.12);
+        this.postureIdle = 0;
+        this.parryFlash = 1;
+        this.lastPressContact = true;
+        this.deflectPenalty = 0;
+        this.yaw = Math.atan2(tx, tz);
+        return 'deflect';
+      }
       const facing = (Math.sin(this.yaw) * tx + Math.cos(this.yaw) * tz) / tl;
       if (facing > GUARD_ARC_COS) {
-        const window = STANCES[stance].deflectWindow * (1 - this.deflectPenalty);
-        if (this.time - this.guardStart <= window) {
-          this.posture = Math.min(MAX_POSTURE - 1, this.posture + postureDmg * 0.12);
-          this.postureIdle = 0;
-          this.parryFlash = 1;
-          return 'deflect';
-        }
+        this.lastPressContact = true;
         this.posture += postureDmg;
         this.postureIdle = 0;
         this.parryFlash = 0.35;
@@ -595,6 +625,7 @@ export class Player {
   }
 
   private takeHit(hpDmg: number, postureDmg: number, dirX: number, dirZ: number): Outcome {
+    this.guardHoldT = 0;
     this.hp -= hpDmg;
     this.posture = Math.min(MAX_POSTURE - 1, this.posture + postureDmg * 0.4);
     this.postureIdle = 0;
@@ -653,6 +684,18 @@ export class Player {
     this.slashT = 0.3 * 0.18; // late follow-through: blade fully extended
     this.slashFired = true;
     for (let i = 0; i < 3; i++) this.ghostT[i] = 0;
+  }
+
+  /** Sundering Sun: hover above the target with the blade raised overhead. */
+  ultHover(x: number, z: number, y: number, yaw: number): void {
+    this.pos.x = x;
+    this.pos.z = z;
+    this.y = y;
+    this.yaw = yaw;
+    this.prevYaw = yaw;
+    this.vel.set(0, 0, 0);
+    this.slashT = 0;
+    this.ultCutting = false; // raise pose
   }
 
   /** Strike a pose at the centre for the sheathe beat. */

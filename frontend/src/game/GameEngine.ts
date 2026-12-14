@@ -142,6 +142,22 @@ function createRenderer(): THREE.WebGLRenderer {
   throw new WebGLUnavailableError(last);
 }
 
+/** A running stance ultimate (style = stance index). The world is frozen while it plays. */
+interface UltState {
+  style: 0 | 1 | 2;
+  phase: 'cut' | 'still' | 'rise' | 'blade' | 'flurry' | 'spiral' | 'boom';
+  i: number;
+  t: number;
+  center: THREE.Vector3;
+}
+const ULT_NAMES = ['千 THOUSAND-CUT LYSIS', '☀ SUNDERING SUN', '✿ VERDANT TEMPEST'] as const;
+const ULT_SUBS = [
+  'Cyan ultimate · ten cuts hang in the air, then everything detonates',
+  'Amber ultimate · a colossal blade of light · shatters posture',
+  'Emerald ultimate · hyper-speed flurry · heals and purges resistance',
+] as const;
+/** Verdant Tempest micro-cuts. */
+const ULT_FLURRY = 24;
 /** Thousand-Cut Lysis: number of blink-cuts, real seconds between them, and the silent sheathe beat. */
 const ULT_CUTS = 10;
 const ULT_CUT_GAP = 0.075;
@@ -206,7 +222,7 @@ export class GameEngine implements CombatHost {
   private hitCombo = 0;
   private comboT = 0;
   // ---- Thousand-Cut Lysis (ultimate) sequence
-  private ult: { phase: 'cut' | 'still' | 'boom'; i: number; t: number; center: THREE.Vector3 } | null = null;
+  private ult: UltState | null = null;
   private readonly slashLines: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; t: number; life: number; flash: number; thick: number }[] = [];
   private readonly lineA = new THREE.Vector3();
   private readonly lineB = new THREE.Vector3();
@@ -1178,9 +1194,12 @@ export class GameEngine implements CombatHost {
   }
 
   /**
-   * End of the charge: begin Thousand-Cut Lysis. Centre = locked target / nearest boss in reach /
-   * the player. The world freezes; the T-Cell blink-cuts ULT_CUTS times across it, leaving light-slashes
-   * hanging in the air; a dead-silent sheathe beat; then every cut detonates at once.
+   * End of the charge: the ultimate for the CURRENT stance. Centre = boss in reach / locked swarm / self.
+   * The world freezes for each sequence (scale 0), then the cuts detonate as one true-damage blast.
+   *  - Cyan    · THOUSAND-CUT LYSIS : 10 blink-cuts hang in the air → silent sheathe → detonate.
+   *  - Amber   · SUNDERING SUN      : rise into a darkened sky → a colossal blade of light crashes down →
+   *                                   burning star-scar; massive posture damage (guard breaker).
+   *  - Emerald · VERDANT TEMPEST    : 24-cut hyper-speed flurry → spiralling cyclone → detonate + heal.
    */
   private releaseSeverance(): void {
     const p = this.player.pos;
@@ -1195,18 +1214,46 @@ export class GameEngine implements CombatHost {
       }
     }
     if (best === 14 && this.lock?.kind === 'swarm') c.set(this.lockPos.x, 0, this.lockPos.z);
-    this.ult = { phase: 'cut', i: 0, t: 0, center: c };
+    const style = this.weapons.stance as 0 | 1 | 2;
+    this.ult = { style, phase: style === 0 ? 'cut' : style === 1 ? 'rise' : 'flurry', i: 0, t: 0, center: c };
     this.ultFocus.copy(c);
     this.weapons.consumeSeverance();
-    this.floatText(c.x, 4.2, c.z, '千 THOUSAND-CUT LYSIS', '#ffffff', 24);
+    this.floatText(c.x, 4.4, c.z, ULT_NAMES[style], STANCE_CSS[style], 26);
+    this.hud.banner(ULT_NAMES[style], ULT_SUBS[style], STANCE_CSS[style], 1.6);
     this.impact(0.06);
     this.bloomDuck = 0.4;
+    if (style === 1) this.audio.leap();
+  }
+
+  /** keep a world point inside the arena (cuts / landing spots) */
+  private clampArena(v: THREE.Vector3, margin = 1.2): void {
+    const rr = Math.hypot(v.x, v.z);
+    const lim = ARENA_RADIUS - margin;
+    if (rr > lim) {
+      v.x *= lim / rr;
+      v.z *= lim / rr;
+    }
+  }
+
+  /** The T-Cell lands beside the centre, back to it, blade sheathing. */
+  private ultLand(c: THREE.Vector3, dist: number): void {
+    const away = Math.atan2(this.player.pos.x - c.x, this.player.pos.z - c.z) || 0;
+    this.lineA.set(c.x + Math.sin(away) * dist, 0, c.z + Math.cos(away) * dist);
+    this.clampArena(this.lineA, 1.5);
+    this.player.ultSheathePose(this.lineA.x, this.lineA.z, away);
   }
 
   private updateUlt(realDt: number): void {
     const u = this.ult!;
     u.t += realDt;
     const c = u.center;
+    if (u.style === 0) this.updateUltCyan(u, c);
+    else if (u.style === 1) this.updateUltAmber(u, c);
+    else this.updateUltEmerald(u, c);
+  }
+
+  // ---- Cyan · Thousand-Cut Lysis
+  private updateUltCyan(u: UltState, c: THREE.Vector3): void {
     if (u.phase === 'cut') {
       if (u.t < ULT_CUT_GAP) return;
       u.t = 0;
@@ -1216,12 +1263,8 @@ export class GameEngine implements CombatHost {
       const r = 6.2 + Math.random() * 1.6;
       this.lineA.set(c.x + Math.cos(a0) * r, 0.35 + Math.random() * 2.6, c.z + Math.sin(a0) * r);
       this.lineB.set(c.x + Math.cos(a1) * r, 0.35 + Math.random() * 2.6, c.z + Math.sin(a1) * r);
-      // keep the cut inside the arena
-      for (const v of [this.lineA, this.lineB]) {
-        const rr = Math.hypot(v.x, v.z);
-        const lim = ARENA_RADIUS - 1.2;
-        if (rr > lim) v.multiplyScalar(lim / rr).setY(v.y * (rr / lim));
-      }
+      this.clampArena(this.lineA);
+      this.clampArena(this.lineB);
       this.spawnLine(this.lineA, this.lineB, STANCE_COLORS[u.i % 3], 3, 0.05 + Math.random() * 0.03);
       const yaw = Math.atan2(this.lineB.x - this.lineA.x, this.lineB.z - this.lineA.z);
       this.player.ultCutTo(this.lineB.x, this.lineB.z, yaw, u.i);
@@ -1232,50 +1275,140 @@ export class GameEngine implements CombatHost {
       if (u.i >= ULT_CUTS) {
         u.phase = 'still';
         u.t = 0;
-        // the T-Cell lands facing away from the target, blade sheathing: total silence
-        const away = Math.atan2(this.player.pos.x - c.x, this.player.pos.z - c.z);
-        const sx = c.x + Math.sin(away) * 5.5;
-        const sz = c.z + Math.cos(away) * 5.5;
-        const rr = Math.hypot(sx, sz);
-        const lim = ARENA_RADIUS - 1.5;
-        this.player.ultSheathePose(rr > lim ? (sx * lim) / rr : sx, rr > lim ? (sz * lim) / rr : sz, away);
+        this.ultLand(c, 5.5);
         this.audio.ultSheathe();
       }
     } else if (u.phase === 'still') {
       // the world drains of light; only the cuts burn
-      const k = Math.min(1, u.t / 0.18);
-      this.renderer.toneMappingExposure = 1.1 - 0.82 * k;
+      this.renderer.toneMappingExposure = 1.1 - 0.82 * Math.min(1, u.t / 0.18);
       if (u.t >= ULT_STILL) {
         u.phase = 'boom';
         u.t = 0;
         this.renderer.toneMappingExposure = 1.1;
         for (const l of this.slashLines) if (l.mesh.visible) l.flash = 0.4;
-        this.detonateSeverance(c.x, c.z);
+        this.detonateSeverance(c.x, c.z, 0);
       }
     } else if (u.t >= 0.12) {
       this.ult = null; // world resumes
     }
   }
 
-  /** The detonation: 360° true damage r=12 around the cut centre, shatters projectiles, purifies AMR −35%. */
-  private detonateSeverance(x: number, z: number): void {
+  // ---- Amber · Sundering Sun
+  private updateUltAmber(u: UltState, c: THREE.Vector3): void {
+    const amber = STANCE_COLORS[1];
+    if (u.phase === 'rise') {
+      // the T-Cell rises above the target, blade overhead, as the sky goes dark
+      const k = Math.min(1, u.t / 0.5);
+      const e = 1 - (1 - k) * (1 - k);
+      const away = Math.atan2(this.player.pos.x - c.x, this.player.pos.z - c.z) || 0;
+      this.player.ultHover(c.x + Math.sin(away) * 2.5, c.z + Math.cos(away) * 2.5, e * 7.5, away + Math.PI);
+      this.renderer.toneMappingExposure = 1.1 - 0.7 * e;
+      if (Math.random() < 0.6) this.fx.burst(c.x + (Math.random() - 0.5) * 6, 0.3, c.z + (Math.random() - 0.5) * 6, 2, amber, 3, 0.6, 0.12, 0.95, 2, -9);
+      if (u.t >= 0.55) {
+        u.phase = 'blade';
+        u.t = 0;
+        // a colossal blade of light: from the sky straight down onto the target
+        this.lineA.set(c.x, 34, c.z);
+        this.lineB.set(c.x, 0.2, c.z);
+        this.spawnLine(this.lineA, this.lineB, amber, 1.4, 1.1);
+        this.audio.iai();
+        this.impact(0.05);
+      }
+    } else if (u.phase === 'blade') {
+      if (u.t >= 0.14) {
+        u.phase = 'boom';
+        u.t = 0;
+        this.renderer.toneMappingExposure = 1.1;
+        // burning star-scar across the floor
+        for (let k = 0; k < 4; k++) {
+          const a = (k / 4) * Math.PI + 0.35;
+          this.lineA.set(c.x + Math.cos(a) * 13, 0.12, c.z + Math.sin(a) * 13);
+          this.lineB.set(c.x - Math.cos(a) * 13, 0.12, c.z - Math.sin(a) * 13);
+          this.clampArena(this.lineA, 0.6);
+          this.clampArena(this.lineB, 0.6);
+          this.spawnLine(this.lineA, this.lineB, amber, 2.4, 0.22);
+        }
+        for (const l of this.slashLines) if (l.mesh.visible && l.thick > 1) l.flash = 0.4;
+        // guard-breaker: crushing posture damage to everything under the blade (before the true hit)
+        for (const b of this.bosses) b.applyRadial(c.x, c.z, SEVERANCE_RADIUS, 0, b.maxPosture * 0.55, this);
+        this.swarm.applyRadial(c.x, c.z, SEVERANCE_RADIUS, 0, 120, this, 20);
+        this.player.y = 0;
+        this.ultLand(c, 3.2);
+        this.detonateSeverance(c.x, c.z, 1);
+      }
+    } else if (u.t >= 0.12) {
+      this.ult = null;
+    }
+  }
+
+  // ---- Emerald · Verdant Tempest
+  private updateUltEmerald(u: UltState, c: THREE.Vector3): void {
+    const em = STANCE_COLORS[2];
+    if (u.phase === 'flurry') {
+      if (u.t < 0.028) return;
+      u.t = 0;
+      // hyper-speed micro-cuts in a tightening helix around the target
+      const a = u.i * 0.95;
+      const r = 3.4 - (u.i / ULT_FLURRY) * 1.4;
+      const h = 0.4 + (u.i / ULT_FLURRY) * 3.6;
+      this.lineA.set(c.x + Math.cos(a) * r, h, c.z + Math.sin(a) * r);
+      this.lineB.set(c.x + Math.cos(a + 2.4) * r, h + (Math.random() - 0.5) * 2.2, c.z + Math.sin(a + 2.4) * r);
+      this.spawnLine(this.lineA, this.lineB, u.i % 4 === 0 ? 0xffffff : em, 1.6, 0.035);
+      this.player.ultCutTo(this.lineB.x, this.lineB.z, Math.atan2(c.x - this.lineB.x, c.z - this.lineB.z), u.i);
+      if (u.i % 3 === 0) this.audio.ultCut(u.i % 12);
+      this.fx.spray(this.lineB.x, h, this.lineB.z, Math.cos(a + 2.4), Math.sin(a + 2.4), 3, em, 10);
+      this.shake(0.06);
+      u.i++;
+      if (u.i >= ULT_FLURRY) {
+        u.phase = 'spiral';
+        u.t = 0;
+        this.ultLand(c, 4.5);
+        this.audio.whirl();
+      }
+    } else if (u.phase === 'spiral') {
+      // an emerald cyclone of light pillars winds outward from the target
+      const n = Math.floor(u.t / 0.04);
+      if (n > u.i - ULT_FLURRY && n < 12) {
+        const k = n;
+        const a = k * 0.9;
+        const r = 1.5 + k * 0.85;
+        this.fx.pillar(c.x + Math.cos(a) * r, c.z + Math.sin(a) * r, em, 0.6);
+        u.i = ULT_FLURRY + n;
+      }
+      this.renderer.toneMappingExposure = 1.1 - 0.4 * Math.min(1, u.t / 0.2);
+      if (u.t >= 0.5) {
+        u.phase = 'boom';
+        u.t = 0;
+        this.renderer.toneMappingExposure = 1.1;
+        for (const l of this.slashLines) if (l.mesh.visible) l.flash = 0.4;
+        this.detonateSeverance(c.x, c.z, 2);
+        // tempo: the cyclone restores the host and scrubs extra resistance
+        this.player.heal(30);
+        for (let k = 0; k < 3; k++) this.weapons.resist[k] = Math.max(0, this.weapons.resist[k] - 25);
+        this.floatText(this.player.pos.x, 3.0, this.player.pos.z, '+30 VITALITY', '#2bff88', 18);
+      }
+    } else if (u.t >= 0.12) {
+      this.ult = null;
+    }
+  }
+
+  /** The detonation: 360° true damage r=12 at the centre, shatters projectiles (AMR purified on release). */
+  private detonateSeverance(x: number, z: number, style: 0 | 1 | 2): void {
     const p = this.player;
     // the true-damage blast is centred on the cuts, not on where the T-Cell landed
     const px = p.pos.x;
     const pz = p.pos.z;
     p.pos.x = x;
     p.pos.z = z;
-    p.releaseSeverance(this.weapons.stance); // emits the true-damage 360° slash event
+    p.releaseSeverance(this.weapons.stance); // emits the true-damage 360° slash event (once)
     p.pos.x = px;
     p.pos.z = pz;
-    this.impact(0.09);
-    p.releaseSeverance(this.weapons.stance); // emits the true-damage 360° slash event
+    this.impact(style === 1 ? 0.12 : 0.09);
     this.swarm.vaporizeBolts(x, z, SEVERANCE_RADIUS + 0.5);
-    this.weapons.consumeSeverance();
     this.audio.severance();
-    const cols = STANCE_COLORS;
+    const cols = style === 0 ? STANCE_COLORS : [STANCE_COLORS[style], 0xffffff, STANCE_COLORS[style]];
     for (let k = 0; k < 3; k++) {
-      this.fx.wall(x, z, cols[k], SEVERANCE_RADIUS * (0.86 + k * 0.07), 0.6 + k * 0.12, 1.3 - k * 0.3);
+      this.fx.wall(x, z, cols[k], SEVERANCE_RADIUS * (0.86 + k * 0.07), 0.6 + k * 0.12, (style === 1 ? 2.2 : 1.3) - k * 0.3);
       this.fx.ring(x, z, cols[k], SEVERANCE_RADIUS + k * 0.6, 0.55 + k * 0.15);
       this.fx.burst(x, 1.2, z, 24, cols[k], 16, 0.7, 0.12, 0.4, 1.3);
     }
@@ -1284,15 +1417,15 @@ export class GameEngine implements CombatHost {
     for (let k = 0; k < 12; k++) {
       const a = k * 2.399963 + this.missionTime;
       const r = 2.5 + (k / 12) * (SEVERANCE_RADIUS - 2.5);
-      const px = x + Math.cos(a) * r;
-      const pz = z + Math.sin(a) * r;
-      if (Math.hypot(px - cam.x, pz - cam.z) < 4) continue;
-      this.fx.pillar(px, pz, cols[k % 3], 0.7 + (k % 4) * 0.08);
+      const qx = x + Math.cos(a) * r;
+      const qz = z + Math.sin(a) * r;
+      if (Math.hypot(qx - cam.x, qz - cam.z) < 4) continue;
+      this.fx.pillar(qx, qz, cols[k % 3], 0.7 + (k % 4) * 0.08);
     }
-    this.floatText(x, 3.4, z, 'AMR PURIFIED −35%', '#ffffff', 17);
+    this.floatText(x, 3.4, z, style === 2 ? 'AMR PURIFIED −60%' : 'AMR PURIFIED −35%', '#ffffff', 17);
     this.bloomDuck = 1;
     this.hitStop(0.08);
-    this.shake(1.1);
+    this.shake(style === 1 ? 1.6 : 1.1);
     this.fovKick = 1;
   }
 

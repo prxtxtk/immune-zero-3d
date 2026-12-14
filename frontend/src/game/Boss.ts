@@ -42,7 +42,8 @@ type MoveId =
   | 'counter'
   | 'phantom'
   | 'bladeRing'
-  | 'nova';
+  | 'nova'
+  | 'antiAir';
 
 interface MoveSpec {
   id: MoveId;
@@ -265,6 +266,17 @@ export class Boss {
   private readonly hazards: Hazard[] = [];
   private readonly safeMesh: THREE.Mesh;
   private readonly safeMat: THREE.MeshBasicMaterial;
+  // ---- adaptive read of the player's habits (decaying counters) — the Vanguard learns you
+  private readAggro = 0;
+  private readDeflect = 0;
+  private readDash = 0;
+  private readJump = 0;
+  private farT = 0;
+  private prevDash = false;
+  private prevAir = false;
+  private kunaiFan = false;
+  private shadesDone = false;
+  private readonly announced = new Set<string>();
   /** Vanguard's second blade (Twin-Fang, phase 2) */
   private bladeL: THREE.Object3D | null = null;
   /** per-plate fly-off timer (>0 = flying away), launch angle, and gone flag */
@@ -635,6 +647,9 @@ export class Boss {
     this.novaDone = false;
     this.hopT = 0;
     this.y = 0;
+    this.readAggro = this.readDeflect = this.readDash = this.readJump = this.farT = 0;
+    this.kunaiFan = this.shadesDone = false;
+    this.announced.clear();
     for (const h of this.hazards) {
       h.active = false;
       h.mesh.visible = false;
@@ -704,6 +719,33 @@ export class Boss {
       this.hp = Math.max(1, this.hp - s.hpDmg * 0.5);
       this.fx.spray(this.pos.x, this.def.centerY * 0.6, this.pos.z, -dx, -dz, 6, 0xff6070, 9);
       return 1;
+    }
+    // Vanguard parry-counter: the more you spam slashes at it, the more it reads and parries them,
+    // answering with an instant counter-cut (deflect it!). Iai Flash and ripostes can't be parried.
+    if (this.def.hasBlink && ev.kind === 'slash') this.readAggro += 1;
+    if (
+      this.def.hasBlink &&
+      ev.kind === 'slash' &&
+      !ev.iai &&
+      !ev.riposte &&
+      (this.state === 'idle' || this.state === 'recover') &&
+      Math.random() < Math.min(0.6, 0.1 + this.readAggro * 0.07 + (this.phase >= 2 ? 0.1 : 0))
+    ) {
+      this.fx.spray(this.pos.x, this.def.centerY, this.pos.z, -dx, -dz, 18, 0xffd34d, 15);
+      this.fx.star(this.pos.x - dx * 0.3, this.def.centerY, this.pos.z - dz * 0.3, 0xffd890);
+      this.audio.clang();
+      host.hitStop(0.05);
+      host.floatText(this.pos.x, this.def.topY, this.pos.z, 'PARRIED — COUNTER!', '#ffd34d', 19);
+      if (this.readAggro >= 3) this.adapt('aggro', 'ADAPTS: IT READS YOUR SLASHES', host);
+      this.hopT = 0;
+      this.comboLen = 1;
+      this.comboLeft = 0;
+      this.comboIdx = 0;
+      this.comboVariant = 'std';
+      this.blinkSlash = false;
+      this.state = 'combo_windup';
+      this.timer = 0.26;
+      return -1;
     }
     if (ev.kind === 'slash' && !s.breaksGuard && this.state === 'idle' && Math.random() < 0.35) {
       this.addPosture(s.postureDmg * 0.5, host);
@@ -899,6 +941,40 @@ export class Boss {
       this.fx.ring(this.pos.x, this.pos.z, 0x553038, 2.6, 0.3);
     }
     this.updateHazards(dt, player, host);
+
+    // ---- read the player (decaying habit counters) — drives the Vanguard's adaptations
+    {
+      const near = Math.hypot(player.pos.x - this.pos.x, player.pos.z - this.pos.z) < 11;
+      if (player.dashing && !this.prevDash && near) this.readDash += 1;
+      if (player.airborne && !this.prevAir && near) this.readJump += 1;
+      this.prevDash = player.dashing;
+      this.prevAir = player.airborne;
+      this.readAggro = Math.max(0, this.readAggro - dt * 0.35);
+      this.readDeflect = Math.max(0, this.readDeflect - dt * 0.06);
+      this.readDash = Math.max(0, this.readDash - dt * 0.18);
+      this.readJump = Math.max(0, this.readJump - dt * 0.15);
+      const far = Math.hypot(player.pos.x - this.pos.x, player.pos.z - this.pos.z) > this.def.radius + 7;
+      this.farT = Math.min(6, Math.max(0, this.farT + (far ? dt : -dt * 0.6)));
+    }
+    // Twin-Fang below half HP: two Ronin Shades join the duel (once)
+    if (this.def.hasBlink && this.phase >= 2 && !this.shadesDone && this.hp < this.maxHp * 0.5 && this.targetable && this.state !== 'stagger') {
+      this.shadesDone = true;
+      for (const s of [-1, 1]) {
+        const a = Math.atan2(player.pos.x - this.pos.x, player.pos.z - this.pos.z) + s * 1.3;
+        let x = player.pos.x - Math.sin(a) * 5;
+        let z = player.pos.z - Math.cos(a) * 5;
+        const rr = Math.hypot(x, z);
+        const lim = ARENA_RADIUS - 2;
+        if (rr > lim) {
+          x *= lim / rr;
+          z *= lim / rr;
+        }
+        swarm.spawn(EnemyType.Elite, x, z, this.resist);
+        this.fx.burst(x, 1.2, z, 24, 0xffb347, 8, 0.6, 0.14, 0.6, 1.6);
+      }
+      this.audio.counterStance();
+      host.floatText(this.pos.x, this.def.topY + 0.8, this.pos.z, 'RONIN SHADES — IT IS NOT ALONE', '#ffb347', 19);
+    }
     const dx = player.pos.x - this.pos.x;
     const dz = player.pos.z - this.pos.z;
     const dist = Math.hypot(dx, dz) || 1e-3;
@@ -976,6 +1052,24 @@ export class Boss {
         } else if (def.hasSummon && this.phase === 2 && this.summonCd <= 0 && swarm.alive === 0) {
           // Phase 2 only: once the last pack is cleared, call a fresh small tactical pack (8)
           this.beginSummon(8);
+        } else if (
+          // anti-air: a jumper near the Vanguard gets cut out of the sky (Rising Swallow)
+          this.def.hasBlink &&
+          this.readJump >= 2 &&
+          player.airborne &&
+          dist < R + 3.8 &&
+          (this.moveCd.get('antiAir') ?? 0) <= 0
+        ) {
+          this.moveCd.set('antiAir', 3.5);
+          this.adapt('jump', 'ADAPTS: RISING SWALLOW — IT WAITS FOR YOUR JUMPS', host);
+          this.comboLen = 1;
+          this.comboLeft = 0;
+          this.comboIdx = 0;
+          this.comboVariant = 'std';
+          this.blinkSlash = false;
+          this.state = 'combo_windup';
+          this.timer = 0.22;
+          this.audio.windup();
         } else if (this.cd <= 0 && !player.dead) {
           this.chooseMove(dist, player, host);
         }
@@ -1092,7 +1186,17 @@ export class Boss {
         tvx = tvz = 0;
         if (this.timer <= 0) {
           const lead = 0.18;
-          swarm.fireBossKunai(this.pos.x, this.pos.z, player.pos.x + player.vel.x * lead, player.pos.z + player.vel.z * lead, 17);
+          if (this.kunaiFan) {
+            // Shadow-Kunai Fan: five needles at once in a spread — the centre one is aimed at you
+            const base = Math.atan2(player.pos.x - this.pos.x, player.pos.z - this.pos.z);
+            for (let k = -2; k <= 2; k++) {
+              const a = base + k * 0.16;
+              swarm.fireBossKunai(this.pos.x, this.pos.z, this.pos.x + Math.sin(a) * 20, this.pos.z + Math.cos(a) * 20, 16);
+            }
+            this.kunaiLeft = 1;
+          } else {
+            swarm.fireBossKunai(this.pos.x, this.pos.z, player.pos.x + player.vel.x * lead, player.pos.z + player.vel.z * lead, 17);
+          }
           this.audio.kunai();
           this.wristR.getWorldPosition(this.cueP);
           this.fx.star(this.cueP.x, this.cueP.y, this.cueP.z, 0xffb347);
@@ -1208,7 +1312,7 @@ export class Boss {
             this.comboLeft--;
             this.comboIdx++;
             this.state = 'combo_windup';
-            this.timer = this.windups()[Math.min(this.comboLen - 1, this.comboIdx)];
+            this.timer = this.windups()[Math.min(this.comboLen - 1, this.comboIdx)] * this.rhythmJitter();
             if (this.comboVariant === 'hold' && this.comboLeft === 0) this.timer += 0.45; // the long, cruel pause
             this.audio.windup();
           } else if (this.comboVariant === 'sweepEnd') {
@@ -1384,7 +1488,8 @@ export class Boss {
     }
 
     if (this.postureIdle > 2 && this.state !== 'stagger' && this.posture > 0) {
-      this.posture = Math.max(0, this.posture - dt * (def.key === 'colossus' ? 20 : 14) * (0.3 + 0.7 * (this.hp / this.maxHp)));
+      // the Vanguard steadies itself fast: its posture must be broken with sustained pressure
+      this.posture = Math.max(0, this.posture - dt * (def.key === 'colossus' ? 20 : 22) * (0.3 + 0.7 * (this.hp / this.maxHp)));
     }
 
     if (direct) {
@@ -1519,7 +1624,7 @@ export class Boss {
     this.comboIdx = 0;
     this.blinkSlash = false;
     this.state = 'combo_windup';
-    this.timer = w[0];
+    this.timer = w[0] * this.rhythmJitter();
     this.audio.windup();
   }
 
@@ -1531,13 +1636,21 @@ export class Boss {
   private moves(): MoveSpec[] {
     if (this.def.key === 'vanguard') {
       const p2 = this.phase >= 2;
+      // adaptation multipliers: it leans into whatever beats your current habits
+      const rhythm = this.readDeflect >= 3; // you deflect its strings cleanly → mix-ups & held beats
+      const dasher = this.readDash >= 3; // you dash a lot → delayed + wide attacks that outlast i-frames
+      const aggro = this.readAggro >= 3; // you swing a lot → counter stance
+      const ranged = this.farT >= 3; // you keep away → blinks & kunai fans
       return [
-        { id: 'combo', w: p2 ? 3.2 : 3, range: 'close', cd: 0 },
-        { id: 'comboThrust', w: p2 ? 1.2 : 0.6, range: 'close', cd: 4 },
-        { id: 'blink', w: p2 ? 2.6 : 2.2, range: 'any', cd: p2 ? 2.5 : 3.5 },
-        { id: 'thrust', w: 1.4, range: 'any', cd: 3 },
-        { id: 'kunai', w: p2 ? 1.6 : 2.2, range: 'far', cd: 4 },
-        { id: 'counter', w: p2 ? 1.6 : 1.0, range: 'close', cd: p2 ? 6 : 9 },
+        { id: 'combo', w: (p2 ? 3.2 : 3) * (rhythm ? 0.6 : 1), range: 'close', cd: 0 },
+        { id: 'comboHold', w: (rhythm || dasher ? 2.2 : 0.5) * (p2 ? 1.2 : 1), range: 'close', cd: 3 },
+        { id: 'comboThrust', w: (p2 ? 1.2 : 0.6) * (rhythm ? 2.2 : 1), range: 'close', cd: 4 },
+        { id: 'blink', w: (p2 ? 2.6 : 2.2) * (ranged ? 1.8 : 1), range: 'any', cd: p2 ? 2.5 : 3.5 },
+        { id: 'thrust', w: 1.4 * (dasher ? 0.5 : 1), range: 'any', cd: 3 },
+        { id: 'kunai', w: (p2 ? 1.6 : 2.2) * (ranged ? 2 : 1), range: 'far', cd: 4 },
+        { id: 'counter', w: (p2 ? 1.6 : 1.0) * (aggro ? 2.4 : 1), range: 'close', cd: p2 ? 5 : 8 },
+        // Whirling Crescent: a wide perilous low sweep — only learned against dash-spammers
+        { id: 'sweep', w: dasher ? 2.2 : 0, range: 'close', cd: 5 },
       ];
     }
     if (this.phase >= 3) {
@@ -1582,6 +1695,7 @@ export class Boss {
     let total = 0;
     const pool: [MoveSpec, number][] = [];
     for (const m of this.moves()) {
+      if (m.w <= 0) continue;
       if (m.range === 'close' && !close) continue;
       if (m.range === 'far' && close) continue;
       if ((this.moveCd.get(m.id) ?? 0) > 0) continue;
@@ -1605,6 +1719,14 @@ export class Boss {
     }
     this.lastMove = pick.id;
     this.moveCd.set(pick.id, pick.cd);
+    if (this.def.hasBlink) {
+      // announce each adaptation the first time it shows up
+      if ((pick.id === 'comboHold' || pick.id === 'comboThrust') && this.readDeflect >= 3) this.adapt('rhythm', 'ADAPTS: IT READS YOUR DEFLECT RHYTHM', host);
+      if (pick.id === 'counter' && this.readAggro >= 3) this.adapt('aggro', 'ADAPTS: IT WAITS FOR YOUR SWING', host);
+      if (pick.id === 'sweep') this.adapt('dash', "ADAPTS: WHIRLING CRESCENT — DASHING WON'T SAVE YOU", host);
+      this.kunaiFan = pick.id === 'kunai' && this.farT >= 3;
+      if (this.kunaiFan) this.adapt('range', "ADAPTS: SHADOW-KUNAI FAN — YOU CAN'T HIDE AT RANGE", host);
+    }
     switch (pick.id) {
       case 'combo':
         this.startCombo();
@@ -1622,7 +1744,8 @@ export class Boss {
         this.startPerilous('thrust_windup', host);
         break;
       case 'sweep':
-        this.startPerilous('sweep_windup', host);
+        if (this.def.hasBlink) this.startPerilous('sweep_windup', host, 0.62, '☣ WHIRLING CRESCENT — JUMP!');
+        else this.startPerilous('sweep_windup', host);
         break;
       case 'leap':
         this.startLeap(player, host);
@@ -1670,6 +1793,20 @@ export class Boss {
       case 'nova':
         break;
     }
+  }
+
+  /** First time an adaptation kicks in, say so (the duel should feel like it's learning you). */
+  private adapt(key: string, text: string, host: CombatHost): void {
+    if (this.announced.has(key)) return;
+    this.announced.add(key);
+    host.floatText(this.pos.x, this.def.topY + 1.0, this.pos.z, text, '#ffe7a3', 17);
+    this.fx.burst(this.pos.x, this.def.topY, this.pos.z, 14, 0xffe7a3, 4, 0.6, 0.12, 0.6, 1.6, -3);
+  }
+
+  /** When it has read your deflect rhythm, wind-ups stop being metronomic (cue rings stay exact). */
+  private rhythmJitter(): number {
+    if (!this.def.hasBlink || this.readDeflect < 3) return 1;
+    return Math.random() < 0.5 ? 0.8 + Math.random() * 0.1 : 1.15 + Math.random() * 0.3;
   }
 
   /** Plate Barrage: hurl the next intact orbiting plate at the player (as a deflectable bolt). */
@@ -1870,6 +2007,7 @@ export class Boss {
 
   private react(o: Outcome, host: CombatHost, finalHit: boolean): void {
     if (o === 'deflect') {
+      this.readDeflect += 1;
       // phase-2 flurry: each deflect in the accelerating chain hits harder
       const blink = this.blinkSlash;
       this.addPosture(blink ? this.maxPosture * 0.3 : finalHit ? 42 : 28 + (this.phase === 2 ? this.comboIdx * 4 : 0), host);
