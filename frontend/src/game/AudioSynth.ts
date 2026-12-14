@@ -370,6 +370,51 @@ export class AudioSynth {
     [784, 988, 1175].forEach((f, i) => this.tone(f, 0.3, 'triangle', 0.05, f, i * 0.06));
   }
 
+  /** Lightning Step crouch glint: tiny bright metallic ting. */
+  glint(): void {
+    if (!this.gate('glint', 150)) return;
+    this.fm(3520, 2.01, 1400, 0.35, 0.05);
+    this.tone(5274, 0.25, 'sine', 0.025, 5274, 0.02, 0.002);
+  }
+
+  /** Lightning Step blink: electric zip that snaps shut. */
+  blink(): void {
+    if (!this.gate('blink', 120)) return;
+    this.noise(0.14, 0.35, 'bandpass', 900, 7000, 4);
+    this.tone(1800, 0.12, 'sawtooth', 0.05, 220);
+    this.noise(0.02, 0.4, 'highpass', 7000, 7000, 0.6, 0.12);
+  }
+
+  /** Spore-Kunai throw: thin whistling needle. */
+  kunai(): void {
+    if (!this.gate('kunai', 60)) return;
+    this.tone(2400, 0.18, 'sine', 0.05, 1300);
+    this.noise(0.1, 0.18, 'bandpass', 5200, 3000, 6);
+  }
+
+  /** Leaping Shockwave Slam take-off: rising heavy whoosh. */
+  leap(): void {
+    if (!this.gate('leap', 200)) return;
+    this.noise(0.5, 0.35, 'bandpass', 300, 2200, 1.4);
+    this.tone(70, 0.5, 'sawtooth', 0.08, 140);
+  }
+
+  /** Leaping Shockwave Slam landing: concussive sub boom + crushed stone. */
+  quake(): void {
+    if (!this.gate('quake', 200)) return;
+    this.tone(55, 1.1, 'sine', 0.85, 22, 0, 0.004, this.shaper);
+    this.tone(110, 0.5, 'triangle', 0.2, 45);
+    this.noise(0.8, 0.5, 'lowpass', 1800, 70, 0.8);
+    this.noise(0.12, 0.3, 'bandpass', 2400, 600, 1.5);
+  }
+
+  /** Chromatic AMR Shield shifting colour: prismatic tri-tone shimmer. */
+  chroma(): void {
+    if (!this.gate('chroma', 400)) return;
+    [660, 830, 990].forEach((f, i) => this.fm(f, 2.5, 600, 0.6, 0.045, i * 0.07));
+    this.noise(0.5, 0.12, 'bandpass', 2000, 8000, 5);
+  }
+
   bossRoar(): void {
     if (!this.gate('roar', 300)) return;
     for (const f of [62, 93, 124]) this.tone(f, 1.1, 'sawtooth', 0.09, f * 0.7, 0, 0.12);

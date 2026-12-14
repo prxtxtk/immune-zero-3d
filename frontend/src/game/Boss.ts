@@ -7,6 +7,11 @@ import { STANCES, type Weapons } from './Weapons';
 import { ARENA_RADIUS, EnemyType, STANCE_COLORS, angleDiff, type CombatHost, type Outcome } from './types';
 
 const SWEEP_RADIUS = 11;
+/** Leaping Shockwave Slam: ring radius and travel time. */
+const SHOCK_RADIUS = 10;
+const LEAP_TIME = 0.75;
+/** Chromatic AMR Shield re-tune period (Colossus Phase 2). */
+const CHROMA_PERIOD = 15;
 
 export interface BossDef {
   key: 'vanguard' | 'colossus';
@@ -22,6 +27,11 @@ export interface BossDef {
   combo2: readonly number[];
   hasSweep: boolean;
   hasSummon: boolean;
+  /** Vanguard: Lightning Step blink-slash + Spore-Kunai volley */
+  hasBlink: boolean;
+  hasKunai: boolean;
+  /** Colossus Phase 2: Leaping Shockwave Slam */
+  hasLeap: boolean;
   plates: number;
   speed: number;
   reach: number;
@@ -44,6 +54,9 @@ export const VANGUARD: BossDef = {
   combo2: [0.42, 0.48, 0.58],
   hasSweep: false,
   hasSummon: false,
+  hasBlink: true,
+  hasKunai: true,
+  hasLeap: false,
   plates: 0,
   speed: 5.6,
   reach: 2.9,
@@ -62,11 +75,15 @@ export const COLOSSUS: BossDef = {
   hp: 760,
   posture: 280,
   phases: 2,
-  // right cleave -> left sweep -> delayed overhead slam; phase 2 adds a 4th faster hit
-  combo1: [0.5, 0.55, 0.7],
-  combo2: [0.42, 0.45, 0.5, 0.62],
+  // Phase 1: slash -> slash -> DELAYED heavy slam (hold your deflect!)
+  // Phase 2: 4-hit accelerating flurry, each wind-up shorter than the last (Genichiro rhythm)
+  combo1: [0.5, 0.55, 0.95],
+  combo2: [0.56, 0.44, 0.34, 0.27],
   hasSweep: true,
   hasSummon: true,
+  hasBlink: false,
+  hasKunai: false,
+  hasLeap: true,
   plates: 6,
   speed: 3.8,
   reach: 4.8,
@@ -90,6 +107,11 @@ export type BossState =
   | 'sweep_windup'
   | 'sweep'
   | 'summon'
+  | 'blink_windup'
+  | 'kunai'
+  | 'leap_windup'
+  | 'leap'
+  | 'leap_land'
   | 'stagger'
   | 'phasebreak'
   | 'dying'
@@ -135,6 +157,21 @@ export class Boss {
   private lastDt = 0;
   private platesBrokenPhase = 0;
   private stride = 0;
+  /** current combo is a Lightning Step blink-slash (bigger deflect reward) */
+  private blinkSlash = false;
+  /** greatsword stuck in the floor after a Leaping Slam (recover pose) */
+  private buried = false;
+  private kunaiLeft = 0;
+  private summonN = 0;
+  private leapFx = 0;
+  private leapFz = 0;
+  private leapTx = 0;
+  private leapTz = 0;
+  private shockR = 0;
+  /** per-plate fly-off timer (>0 = flying away), launch angle, and gone flag */
+  private readonly plateFly: number[] = [];
+  private readonly plateAng: number[] = [];
+  private readonly plateGone: boolean[] = [];
 
   private readonly group = new THREE.Group();
   private readonly hips = new THREE.Group();
@@ -197,6 +234,9 @@ export class Boss {
       const p = new THREE.Mesh(plateGeo, this.plateMat);
       this.plateRing.add(p);
       this.plates.push(p);
+      this.plateFly.push(0);
+      this.plateAng.push(0);
+      this.plateGone.push(false);
     }
 
     this.auraMat = new THREE.MeshBasicMaterial({ wireframe: true, transparent: true, opacity: 0.55, depthWrite: false, toneMapped: false });
@@ -441,7 +481,15 @@ export class Boss {
     this.group.visible = false;
     this.shadow.visible = false;
     this.reticle.visible = this.glyph.visible = this.line.visible = this.sweepRing.visible = false;
-    for (const p of this.plates) p.visible = true;
+    for (let i = 0; i < this.plates.length; i++) {
+      this.plates[i].visible = true;
+      this.plateFly[i] = 0;
+      this.plateGone[i] = false;
+    }
+    this.blinkSlash = false;
+    this.kunaiLeft = 0;
+    this.auraT = 0;
+    this.auraMat.opacity = 0.55;
   }
 
   spawn(x: number, z: number): void {
@@ -533,7 +581,9 @@ export class Boss {
     if (!this.targetable) return false;
     if (Math.hypot(this.pos.x - x, this.pos.z - z) > this.def.radius + 0.35) return false;
     this.fx.burst(x, 1.5, z, 14, 0xffd34d, 9, 0.4, 0.12, 0.5, 1.6);
-    this.applyRadial(this.pos.x, this.pos.z, 0, 35, 55, host);
+    // reflected bolt / Spore-Kunai: a fifth of the posture bar per needle
+    this.applyRadial(this.pos.x, this.pos.z, 0, 30, this.maxPosture * 0.2, host);
+    if (this.def.hasKunai) host.floatText(this.pos.x, this.def.topY + 0.3, this.pos.z, 'KUNAI RETURNED!', '#ffd34d', 16);
     return true;
   }
 
@@ -541,7 +591,10 @@ export class Boss {
     if (!this.targetable || this.state === 'stagger') return;
     this.sweepRing.visible = false;
     this.vx = this.vz = 0;
+    this.y = 0;
     this.comboLeft = 0;
+    this.buried = false;
+    this.blinkSlash = false;
     this.state = 'recover';
     this.timer = seconds;
     this.cd = Math.max(this.cd, 0.6);
@@ -561,12 +614,16 @@ export class Boss {
     }
   }
 
+  /** A plate tears loose and visibly flies off, spinning outward, before bursting. */
   private shatterPlate(): void {
-    const p = this.plates.find((pl) => pl.visible);
-    if (!p) return;
-    p.visible = false;
+    const i = this.plateGone.indexOf(false);
+    if (i < 0) return;
+    const p = this.plates[i];
+    this.plateGone[i] = true;
+    this.plateFly[i] = 0.9;
+    this.plateAng[i] = Math.atan2(p.position.z, p.position.x);
     p.getWorldPosition(this.tmpV);
-    this.fx.burst(this.tmpV.x, this.tmpV.y, this.tmpV.z, 22, 0xff6070, 10, 0.8, 0.14, 0.4, 1.6);
+    this.fx.burst(this.tmpV.x, this.tmpV.y, this.tmpV.z, 16, 0xff6070, 8, 0.6, 0.12, 0.4, 1.6);
     this.audio.thud();
   }
 
@@ -583,6 +640,8 @@ export class Boss {
     this.timer = 4.2;
     this.posture = this.maxPosture;
     this.vx = this.vz = 0;
+    this.y = 0;
+    this.buried = this.blinkSlash = false;
     this.sweepRing.visible = false;
     this.fx.burst(this.pos.x, this.def.centerY, this.pos.z, 30, 0xff2040, 10, 0.7, 0.16, 0.5, 1.6);
     host.floatText(this.pos.x, this.def.topY + 0.4, this.pos.z, 'POSTURE BROKEN — DEATHBLOW!', '#ff4060', 20);
@@ -646,14 +705,15 @@ export class Boss {
     let direct = false;
     let faceTarget = true;
 
-    // AMR: Phase 2 Colossus wears a rotating resistance aura that forces stance switches;
+    // AMR: Phase 2 Colossus wears a Chromatic AMR Shield that re-tunes every 15 s to the stance
+    // you are holding right now, forcing a mid-combo stance swap to keep posture pressure up;
     // otherwise the boss adapts to the over-used stance after a short delay.
     if (def.key === 'colossus' && this.phase === 2 && this.targetable) {
       this.auraT -= dt;
       if (this.auraT <= 0) {
-        this.auraT = 6;
-        const next = this.resist < 0 ? Math.floor(Math.random() * 3) : (this.resist + 1) % 3;
-        this.setResist(next, host);
+        this.auraT = CHROMA_PERIOD;
+        const next = this.resist !== weapons.stance ? weapons.stance : (this.resist + 1) % 3;
+        this.setResist(next, host, true);
       }
     } else {
       const dom = weapons.mutationsEnabled ? weapons.dominantResist() : -1;
@@ -691,23 +751,123 @@ export class Boss {
         const speed = def.speed * f;
         tvx = (ux * want + -uz * 0.3) * speed;
         tvz = (uz * want + ux * 0.3) * speed;
-        if (def.hasSummon && this.summonCd <= 0 && swarm.alive < 40) {
-          this.state = 'summon';
-          this.timer = 1.0;
-          this.summonCd = this.phase === 2 ? 10 : 13;
-          this.audio.bossRoar();
+        // Phase 2 only: once the last pack is cleared, call a fresh small tactical pack (8)
+        if (def.hasSummon && this.phase === 2 && this.summonCd <= 0 && swarm.alive === 0) {
+          this.beginSummon(8);
         } else if (this.cd <= 0 && !player.dead) {
           const r = Math.random();
           const close = dist < R + 4.3;
-          if (close) {
-            if (r < 0.58) this.startCombo();
-            else if (def.hasSweep && r < 0.8) this.startPerilous('sweep_windup', host);
+          const leap = def.hasLeap && this.phase === 2;
+          if (def.hasBlink) {
+            // Vanguard: assassin kit
+            if (close) {
+              if (r < 0.42) this.startCombo();
+              else if (r < 0.68) this.startBlink(host);
+              else this.startPerilous('thrust_windup', host);
+            } else if (r < 0.38) this.startKunai(host);
+            else if (r < 0.72) this.startBlink(host);
             else this.startPerilous('thrust_windup', host);
+          } else if (close) {
+            if (r < (leap ? 0.48 : 0.58)) this.startCombo();
+            else if (leap && r < 0.68) this.startLeap(player, host);
+            else if (def.hasSweep && r < 0.84) this.startPerilous('sweep_windup', host);
+            else this.startPerilous('thrust_windup', host);
+          } else if (leap && r < 0.5) {
+            this.startLeap(player, host);
           } else if (r < 0.55) {
             this.startPerilous('thrust_windup', host);
           } else {
             this.cd = 0.4;
           }
+        }
+        break;
+      }
+      case 'blink_windup': {
+        // crouch + blade glint, then vanish and reappear behind / beside the player
+        tvx = tvz = 0;
+        if (this.timer <= 0) this.doBlink(player, host);
+        break;
+      }
+      case 'kunai': {
+        tvx = tvz = 0;
+        if (this.timer <= 0) {
+          const lead = 0.18;
+          swarm.fireBossKunai(this.pos.x, this.pos.z, player.pos.x + player.vel.x * lead, player.pos.z + player.vel.z * lead, 17);
+          this.audio.kunai();
+          this.wristR.getWorldPosition(this.cueP);
+          this.fx.star(this.cueP.x, this.cueP.y, this.cueP.z, 0xffb347);
+          this.kunaiLeft--;
+          if (this.kunaiLeft > 0) this.timer = 0.34;
+          else this.toRecover(0.55);
+        }
+        break;
+      }
+      case 'leap_windup': {
+        tvx = tvz = 0;
+        // keep tracking the player until the last 0.2 s, then the landing spot is committed
+        if (this.timer > 0.2) {
+          this.leapTx = player.pos.x;
+          this.leapTz = player.pos.z;
+        }
+        if (this.timer <= 0) {
+          this.state = 'leap';
+          this.timer = LEAP_TIME;
+          this.leapFx = this.pos.x;
+          this.leapFz = this.pos.z;
+          const r = Math.hypot(this.leapTx, this.leapTz);
+          const lim = ARENA_RADIUS - R - 0.6;
+          if (r > lim) {
+            this.leapTx *= lim / r;
+            this.leapTz *= lim / r;
+          }
+          this.audio.leap();
+          this.fx.ring(this.pos.x, this.pos.z, 0xff2040, 5, 0.4);
+        }
+        break;
+      }
+      case 'leap': {
+        direct = true;
+        faceTarget = false;
+        tvx = tvz = 0;
+        const k = 1 - Math.max(0, this.timer) / LEAP_TIME;
+        const e = k * k * (3 - 2 * k);
+        this.pos.x = this.leapFx + (this.leapTx - this.leapFx) * e;
+        this.pos.z = this.leapFz + (this.leapTz - this.leapFz) * e;
+        this.y = Math.sin(k * Math.PI) * 7.5;
+        this.yaw += angleDiff(this.yaw, Math.atan2(this.leapTx - this.leapFx, this.leapTz - this.leapFz)) * Math.min(1, dt * 8);
+        if (this.timer <= 0) {
+          this.y = 0;
+          this.state = 'leap_land';
+          this.timer = 0.45;
+          this.shockR = 0;
+          this.resolved = false;
+          this.audio.quake();
+          host.shake(0.9);
+          this.fx.wall(this.pos.x, this.pos.z, 0xff2040, SHOCK_RADIUS, 0.45, 1.2);
+          this.fx.burst(this.pos.x, 0.4, this.pos.z, 40, 0xff6070, 12, 0.7, 0.16, 0.5, 1.6);
+          // crushed directly under the landing: only i-frames or being airborne save you
+          if (Math.hypot(player.pos.x - this.pos.x, player.pos.z - this.pos.z) < R + 1.2) {
+            this.resolved = true;
+            host.incoming('sweep', this.pos.x, this.pos.z, 32, 36);
+          }
+        }
+        break;
+      }
+      case 'leap_land': {
+        tvx = tvz = 0;
+        faceTarget = false;
+        const prev = this.shockR;
+        this.shockR = (1 - Math.max(0, this.timer) / 0.45) * SHOCK_RADIUS;
+        if (!this.resolved && dist >= prev - 0.6 && dist <= this.shockR + 0.6) {
+          this.resolved = true;
+          host.incoming('sweep', this.pos.x, this.pos.z, 26, 32);
+        }
+        if (this.timer <= 0) {
+          this.sweepRing.visible = false;
+          // sword buried in the floor: a long, readable punish window
+          this.toRecover(1.9);
+          this.buried = true;
+          host.floatText(this.pos.x, this.def.topY, this.pos.z, 'OPENING — PUNISH!', '#7ff8ff', 18);
         }
         break;
       }
@@ -812,11 +972,13 @@ export class Boss {
       case 'summon': {
         tvx = tvz = 0;
         if (this.timer <= 0) {
-          const n = this.phase === 2 ? 6 : 4;
+          // small tactical pack in a loose ring: they flank, only 2 swing at once
+          const n = this.summonN;
           for (let k = 0; k < n; k++) {
             const a = (k / n) * Math.PI * 2 + this.time;
-            const sx = this.pos.x + Math.cos(a) * 4.5;
-            const sz = this.pos.z + Math.sin(a) * 4.5;
+            const ring = 5 + (k % 2) * 2.5;
+            const sx = this.pos.x + Math.cos(a) * ring;
+            const sz = this.pos.z + Math.sin(a) * ring;
             const rr = Math.hypot(sx, sz);
             const lim = ARENA_RADIUS - 3;
             swarm.spawn(EnemyType.Swarmer, rr > lim ? (sx * lim) / rr : sx, rr > lim ? (sz * lim) / rr : sz, this.resist);
@@ -841,9 +1003,12 @@ export class Boss {
       case 'phasebreak': {
         tvx = tvz = 0;
         if (this.timer <= 0) {
-          this.state = 'idle';
-          this.cd = 1;
-          this.auraT = 0; // Phase 2 aura starts rotating immediately
+          this.auraT = 0; // Chromatic Shield tunes itself immediately
+          if (this.def.hasSummon) this.beginSummon(9, host);
+          else {
+            this.state = 'idle';
+            this.cd = 1;
+          }
         }
         break;
       }
@@ -902,7 +1067,7 @@ export class Boss {
       this.pos.z *= maxR / r;
     }
     const pd = Math.hypot(player.pos.x - this.pos.x, player.pos.z - this.pos.z);
-    if (pd < R + 0.6 && pd > 1e-4) {
+    if (pd < R + 0.6 && pd > 1e-4 && this.y < 1.5) {
       const push = R + 0.6 - pd;
       player.pos.x += ((player.pos.x - this.pos.x) / pd) * push;
       player.pos.z += ((player.pos.z - this.pos.z) / pd) * push;
@@ -912,13 +1077,94 @@ export class Boss {
     this.render(camera);
   }
 
-  private setResist(next: number, host: CombatHost): void {
+  private setResist(next: number, host: CombatHost, chroma = false): void {
     this.resist = next;
     if (next >= 0) {
-      this.fx.burst(this.pos.x, this.def.centerY, this.pos.z, 24, STANCE_COLORS[next], 8, 0.6, 0.12, 0.5, 1.4);
-      host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, `MUTATED: ${STANCES[next].short} RESIST`, '#ffffff', 16);
-      this.audio.mutate();
+      this.fx.burst(this.pos.x, this.def.centerY, this.pos.z, chroma ? 40 : 24, STANCE_COLORS[next], 8, 0.6, 0.12, 0.5, 1.4);
+      if (chroma) {
+        this.fx.ring(this.pos.x, this.pos.z, STANCE_COLORS[next], 7, 0.6);
+        host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, `CHROMATIC SHIELD: ${STANCES[next].short} — SWAP STANCE!`, '#ffffff', 18);
+        this.audio.chroma();
+      } else {
+        host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, `MUTATED: ${STANCES[next].short} RESIST`, '#ffffff', 16);
+        this.audio.mutate();
+      }
     }
+  }
+
+  /** Lightning Step: a brief crouch with a blade glint before the blink. */
+  private startBlink(host: CombatHost): void {
+    this.state = 'blink_windup';
+    this.timer = 0.36;
+    this.audio.glint();
+    this.wristR.getWorldPosition(this.cueP);
+    this.fx.star(this.cueP.x, this.cueP.y, this.cueP.z, 0xfff0c0);
+    host.floatText(this.pos.x, this.def.topY + 0.4, this.pos.z, 'LIGHTNING STEP', '#ffe7a3', 15);
+  }
+
+  /** Vanish and reappear behind or beside the player, then a single crisp deflectable slash. */
+  private doBlink(player: Player, host: CombatHost): void {
+    const R = this.def.radius;
+    this.fx.burst(this.pos.x, this.def.centerY, this.pos.z, 26, 0xffb347, 10, 0.4, 0.1, 0.5, 1.5);
+    this.audio.blink();
+    // behind = opposite of where the player faces; beside = 90° off it
+    const r = Math.random();
+    const off = r < 0.5 ? Math.PI : r < 0.75 ? Math.PI / 2 : -Math.PI / 2;
+    const a = player.yaw + off;
+    const d = R + 1.9;
+    let nx = player.pos.x + Math.sin(a) * d;
+    let nz = player.pos.z + Math.cos(a) * d;
+    const rr = Math.hypot(nx, nz);
+    const lim = ARENA_RADIUS - R - 0.8;
+    if (rr > lim) {
+      // wall behind the player: blink to the inner side instead
+      nx = player.pos.x - Math.sin(a) * d;
+      nz = player.pos.z - Math.cos(a) * d;
+    }
+    this.pos.x = nx;
+    this.pos.z = nz;
+    this.vx = this.vz = 0;
+    this.yaw = Math.atan2(player.pos.x - nx, player.pos.z - nz);
+    this.fx.burst(nx, this.def.centerY, nz, 26, 0xfff0c0, 10, 0.4, 0.1, 0.5, 1.5);
+    this.fx.ring(nx, nz, 0xffd890, 3, 0.25);
+    host.shake(0.2);
+    // one heavy deflectable slash with a crisp gold telegraph
+    this.comboLen = 1;
+    this.comboLeft = 0;
+    this.comboIdx = 0;
+    this.blinkSlash = true;
+    this.state = 'combo_windup';
+    this.timer = 0.44;
+    this.audio.windup();
+  }
+
+  /** Spore-Kunai Volley: 3 sequential glowing needles — deflect each straight back into its posture. */
+  private startKunai(host: CombatHost): void {
+    this.state = 'kunai';
+    this.kunaiLeft = 3;
+    this.timer = 0.5;
+    this.audio.glint();
+    host.floatText(this.pos.x, this.def.topY + 0.4, this.pos.z, 'SPORE-KUNAI — DEFLECT THEM BACK!', '#ffd34d', 16);
+  }
+
+  /** Leaping Shockwave Slam (Colossus Phase 2): perilous — jump the ring or dash out, then punish. */
+  private startLeap(player: Player, host: CombatHost): void {
+    this.state = 'leap_windup';
+    this.timer = 0.62;
+    this.leapTx = player.pos.x;
+    this.leapTz = player.pos.z;
+    this.audio.perilous();
+    host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, '☣ LEAPING SLAM — JUMP OR DASH OUT!', '#ff2a4a', 18);
+    this.sweepRing.visible = true;
+  }
+
+  private beginSummon(n: number, host?: CombatHost): void {
+    this.state = 'summon';
+    this.timer = 1.0;
+    this.summonN = n;
+    this.summonCd = 20;
+    this.audio.bossRoar();
+    if (host) host.floatText(this.pos.x, this.def.topY + 0.8, this.pos.z, 'PATHOGEN PACK SUMMONED', '#ff40a0', 16);
   }
 
   private windups(): readonly number[] {
@@ -930,6 +1176,7 @@ export class Boss {
     this.comboLen = w.length;
     this.comboLeft = w.length - 1;
     this.comboIdx = 0;
+    this.blinkSlash = false;
     this.state = 'combo_windup';
     this.timer = w[0];
     this.audio.windup();
@@ -939,7 +1186,7 @@ export class Boss {
     this.state = s;
     this.timer = 0.55;
     this.audio.perilous();
-    host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, s === 'thrust_windup' ? '☣ PERILOUS THRUST — MIKIRI!' : '☣ PERILOUS SWEEP — JUMP!', '#ff2a4a', 18);
+    host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, s === 'thrust_windup' ? (this.def.hasBlink ? '☣ PIERCING THRUST — MIKIRI!' : '☣ PERILOUS THRUST — MIKIRI!') : '☣ PERILOUS SWEEP — JUMP!', '#ff2a4a', 18);
     if (s === 'sweep_windup') {
       this.sweepRing.visible = true;
       this.sweepR = 0;
@@ -947,6 +1194,8 @@ export class Boss {
   }
 
   private toRecover(t: number): void {
+    this.blinkSlash = false;
+    this.buried = false;
     this.state = 'recover';
     this.timer = t;
     this.cd = (this.phase === 2 ? 0.6 : this.def.key === 'vanguard' ? 0.7 : 1.0) + Math.random() * 0.8;
@@ -954,8 +1203,11 @@ export class Boss {
 
   private react(o: Outcome, host: CombatHost, finalHit: boolean): void {
     if (o === 'deflect') {
-      this.addPosture(finalHit ? 42 : 28, host);
+      // phase-2 flurry: each deflect in the accelerating chain hits harder
+      const blink = this.blinkSlash;
+      this.addPosture(blink ? this.maxPosture * 0.3 : finalHit ? 42 : 28 + (this.phase === 2 ? this.comboIdx * 4 : 0), host);
       this.flash = 1;
+      if (blink) host.floatText(this.pos.x, this.def.topY, this.pos.z, 'CLANG! STEP READ', '#ffd34d', 20);
       if (this.checkBreak(host)) return;
       if (finalHit) {
         this.toRecover(0.5);
@@ -967,8 +1219,10 @@ export class Boss {
     } else if (o === 'mikiri') {
       this.addPosture(this.maxPosture * 0.35, host);
       this.vx = this.vz = 0;
-      host.floatText(this.pos.x, this.def.topY, this.pos.z, 'MIKIRI COUNTER', '#7ff8ff', 24);
-      if (!this.checkBreak(host)) this.toRecover(1.4);
+      const pin = this.def.hasBlink;
+      host.floatText(this.pos.x, this.def.topY, this.pos.z, pin ? 'MIKIRI — PINNED!' : 'MIKIRI COUNTER', '#7ff8ff', 24);
+      // the Vanguard's piercing thrust gets its blade pinned underfoot: a longer opening
+      if (!this.checkBreak(host)) this.toRecover(pin ? 1.9 : 1.4);
     }
   }
 
@@ -1098,6 +1352,67 @@ export class Boss {
         wr = 0;
         twist = (1 - Math.max(0, this.timer) / 0.5) * -Math.PI * 2;
         break;
+      case 'blink_windup':
+        // low crouch, blade drawn back at the hip, glint on the edge
+        rate = 16;
+        hip = 0.72;
+        lean = 0.45;
+        ax = -0.5;
+        ay = 1.1;
+        el = -0.4;
+        wr = -0.2;
+        twist = 0.5;
+        lx = -0.6;
+        thA = -0.35;
+        kneeBase = 0.95;
+        break;
+      case 'kunai': {
+        // off-hand flick throws on each needle
+        rate = 22;
+        const flick = this.timer < 0.12 ? 1 : 0;
+        lx = flick ? -1.55 : -2.3;
+        lz = flick ? 0.1 : -0.5;
+        lel = flick ? 0 : -1.3;
+        twist = flick ? -0.35 : 0.3;
+        lean = 0.1;
+        ax = -0.3;
+        ay = 0.6;
+        break;
+      }
+      case 'leap_windup':
+        rate = 12;
+        hip = 0.7;
+        ax = -2.9;
+        ay = 0.1;
+        el = -0.3;
+        wr = -0.2;
+        lx = -2.6;
+        lean = -0.15;
+        thA = -0.4;
+        kneeBase = 1.05;
+        break;
+      case 'leap':
+        rate = 14;
+        ax = -3.05;
+        el = -0.2;
+        lx = -2.9;
+        lean = -0.3;
+        thA = -0.7;
+        kneeBase = 1.25;
+        break;
+      case 'leap_land':
+        // greatsword buried in the floor
+        rate = 30;
+        hip = 0.74;
+        ax = -0.25;
+        ay = 0;
+        el = -0.05;
+        wr = -0.15;
+        lean = 0.7;
+        lx = -0.4;
+        thA = 0.5;
+        kneeBase = 0.8;
+        break;
       case 'summon':
         rate = 10;
         ax = -2.9;
@@ -1108,7 +1423,18 @@ export class Boss {
         lean = -0.3;
         break;
       case 'recover':
-        if (this.flash > 0.3) {
+        if (this.buried) {
+          // still wrenching the greatsword out of the floor after a Leaping Slam
+          rate = 10;
+          hip = 0.76;
+          ax = -0.3;
+          el = -0.05;
+          wr = -0.15;
+          lean = 0.62;
+          lx = -0.5;
+          thA = 0.45;
+          kneeBase = 0.8;
+        } else if (this.flash > 0.3) {
           // deflected: clean recoil
           lean = -0.35;
           ax = -2.2;
@@ -1189,10 +1515,11 @@ export class Boss {
     (this.shadow.material as THREE.MeshBasicMaterial).opacity = 0.55 * Math.max(0, 1 - Math.abs(this.y) / 8);
 
     // telegraph colour on the blade edge + core: gold glint = deflect, red = perilous
-    const peril = this.state === 'thrust_windup' || this.state === 'sweep_windup' || this.state === 'thrust';
+    const peril =
+      this.state === 'thrust_windup' || this.state === 'sweep_windup' || this.state === 'thrust' || this.state === 'leap_windup' || this.state === 'leap';
     let edge = 1.2;
     this.col.setHex(def.key === 'colossus' ? 0xff1a30 : 0xffb347);
-    if (this.state === 'combo_windup') {
+    if (this.state === 'combo_windup' || this.state === 'blink_windup' || (this.state === 'kunai' && this.timer < 0.2)) {
       this.col.setRGB(1.0, 0.82, 0.4);
       edge = 1.6 + 0.6 * Math.sin(t * 30);
     } else if (peril) {
@@ -1211,18 +1538,42 @@ export class Boss {
     const pr = def.radius + 1.0 + (this.state === 'combo_windup' ? -0.3 : 0) + (this.state === 'stagger' ? 0.8 : 0);
     this.plateRing.position.y = this.state === 'stagger' ? 2.4 : 3.6;
     for (let i = 0; i < this.plates.length; i++) {
-      const a = spin + (i / this.plates.length) * Math.PI * 2;
       const p = this.plates[i];
+      if (this.plateGone[i]) {
+        // torn-off plate: flies outward on a spinning arc, then bursts
+        if (this.plateFly[i] <= 0) continue;
+        this.plateFly[i] -= dt;
+        const k = 1 - Math.max(0, this.plateFly[i]) / 0.9;
+        const a0 = this.plateAng[i];
+        const rr = pr + k * 9;
+        p.position.set(Math.cos(a0) * rr, k * 5 - k * k * 7, Math.sin(a0) * rr);
+        p.rotation.set(k * 9, -a0 + Math.PI / 2 + k * 6, k * 4);
+        if (this.plateFly[i] <= 0) {
+          p.visible = false;
+          p.getWorldPosition(this.tmpV);
+          this.fx.burst(this.tmpV.x, Math.max(0.3, this.tmpV.y), this.tmpV.z, 14, 0xff6070, 8, 0.5, 0.12, 0.4, 1.5);
+        }
+        continue;
+      }
+      const a = spin + (i / this.plates.length) * Math.PI * 2;
       p.position.set(Math.cos(a) * pr, Math.sin(t * 2 + i) * 0.5, Math.sin(a) * pr);
       p.rotation.set(0, -a + Math.PI / 2, Math.sin(t + i) * 0.2);
     }
     this.plateMat.emissive.setHex(this.resist >= 0 ? STANCE_COLORS[this.resist] : 0x000000);
-    this.plateMat.emissiveIntensity = 0.35;
+    this.plateMat.emissiveIntensity = this.phase === 2 ? 0.6 : 0.35;
 
     this.aura.visible = this.resist >= 0;
     if (this.resist >= 0) {
+      const chroma = def.key === 'colossus' && this.phase === 2;
       this.auraMat.color.setHex(STANCE_COLORS[this.resist]).multiplyScalar(0.7);
-      this.aura.rotation.y = -t * 0.6;
+      this.aura.rotation.y = -t * (chroma ? 1.2 : 0.6);
+      // Chromatic Shield: last 2 s before re-tuning it flickers through all three stance colours
+      if (chroma && this.auraT < 2 && this.targetable) {
+        this.auraMat.color.setHex(STANCE_COLORS[Math.floor(t * 9) % 3]).multiplyScalar(0.8);
+        this.auraMat.opacity = 0.35 + 0.35 * Math.abs(Math.sin(t * 18));
+      } else {
+        this.auraMat.opacity = 0.55;
+      }
     }
     this.light.intensity = peril ? 26 : 10;
 
@@ -1233,7 +1584,7 @@ export class Boss {
       this.reticle.scale.setScalar((this.deathblowCandidate ? 1.5 : 1.15) * (def.radius * 0.6 + 0.4) * (1 + 0.1 * Math.sin(t * 10)));
     }
 
-    const showGlyph = this.state === 'thrust_windup' || this.state === 'sweep_windup';
+    const showGlyph = this.state === 'thrust_windup' || this.state === 'sweep_windup' || this.state === 'leap_windup';
     this.glyph.visible = showGlyph;
     if (showGlyph) {
       this.glyph.position.set(this.pos.x, def.topY + 1.2, this.pos.z);
@@ -1254,6 +1605,17 @@ export class Boss {
     } else if (this.state === 'sweep') {
       this.sweepRing.position.set(this.pos.x, 0.12, this.pos.z);
       this.sweepRing.scale.setScalar(Math.max(0.5, this.sweepR));
+      this.sweepMat.opacity = 0.9;
+    } else if (this.state === 'leap_windup' || this.state === 'leap') {
+      // landing marker tracks the committed target
+      this.sweepRing.visible = true;
+      this.sweepRing.position.set(this.leapTx, 0.12, this.leapTz);
+      this.sweepRing.scale.setScalar(def.radius + 1.2 + 0.3 * Math.sin(t * 20));
+      this.sweepMat.opacity = 0.45 + 0.4 * Math.sin(t * 30);
+    } else if (this.state === 'leap_land') {
+      this.sweepRing.visible = true;
+      this.sweepRing.position.set(this.pos.x, 0.12, this.pos.z);
+      this.sweepRing.scale.setScalar(Math.max(0.5, this.shockR));
       this.sweepMat.opacity = 0.9;
     }
   }

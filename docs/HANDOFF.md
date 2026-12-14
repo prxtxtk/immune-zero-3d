@@ -7,8 +7,8 @@ Updated after every slice. Newest entry on top.
 ## ▶ CURRENT STATUS (2026-12-14)
 
 ### 1. Latest commit & completed slices
-- **HEAD:** `bc5551f` · tag **`polish-1`** (branch `main`, local only — no remote configured).
-- Done: `slice-0` → `slice-1a` → `slice-1a2` → `slice-1a3` → `slice-1b` → `slice-1c` → `slice-2` → `slice-3` → `85f6ac6` (dashboard hint fix) → `polish-1`.
+- **HEAD:** tag **`polish-bosses`** (branch `main`, local only — no remote configured).
+- Done: `slice-0` → `slice-1a` → `slice-1a2` → `slice-1a3` → `slice-1b` → `slice-1c` → `slice-2` → `slice-3` → `85f6ac6` (dashboard hint fix) → `polish-1` → `polish-bosses`.
 - **Pending: Slice 4** — `frontend/vercel.json`, `render.yaml`, `README.md` (Mermaid diagram + table from `docs/benchmarks.csv`), clean hosted start + fresh-clone smoke check.
 
 ### 2. Files modified in the latest work (`polish-1`)
@@ -49,6 +49,32 @@ $env:LOCAL_INTEL_MODE='true';  .venv\Scripts\python.exe -m pytest tests\test_ws_
 .venv\Scripts\python.exe -m ml.export_openvino
 .venv\Scripts\python.exe -m ml.benchmark
 ```
+
+---
+
+## polish-bosses — Tighter duel swarms + signature boss moves  ✅ (2026-12-14)
+
+**Verify:** `npm --prefix frontend run build` → exit 0, zero TypeScript errors. Frontend-only (`GameEngine.ts`, `SwarmManager.ts`, `Boss.ts`, `AudioSynth.ts`); `/backend`, `/ml`, `/ws/swarm` and the 32/64/128 stress test untouched.
+
+### Swarms (deliberate dueling, not kiting)
+- Wave 1: **9 stalkers (≤5 on field) + 1 Horned Elite**. Wave 2: **7 flankers + 4 spore-shooters** around the Vanguard duel. Wave 3: **no continuous spawns**; the Colossus summons a **9-pathogen pack at its Phase 2 transition** and an 8-pack only after that pack is cleared (20 s cooldown). Phase 1 has no summons.
+- `SwarmManager.maxSwarmAttackers` = **2 during the mission**, 3 in the stress test (restored on MISSION/exit). Verified: 128 agents still spawn from `stressTest(128)`.
+
+### Bio-Ronin Vanguard (assassin kit)
+- **Lightning Step:** 0.36 s crouch + blade glint (ting) → blinks behind / beside the player (based on player facing, wall-aware) → one 0.44 s gold-telegraphed heavy slash; a deflect does **30% posture** ("CLANG! STEP READ").
+- **Spore-Kunai Volley:** 3 amber needles 0.34 s apart (speed 17, slight lead). A deflect sends each one back at the Vanguard (`SwarmManager.bossAimHook`) for **20% posture** each.
+- **Piercing Thrust:** ☣ → Mikiri = 35% posture + "PINNED" for a 1.9 s opening (was 1.4 s).
+
+### MRSA-Omega Colossus
+- Phase 1: slash → slash → **delayed heavy slam** (0.5 / 0.55 / **0.95 s**). Plates now **visibly tear off** and spin outward on an arc before bursting (1/3, 2/3, and the rest on the Deathblow).
+- Phase 2: **4-hit accelerating flurry** (0.56 / 0.44 / 0.34 / 0.27 s; later deflects in the chain do more posture), **Leaping Shockwave Slam** (☣ 0.62 s, landing marker tracks you until the last 0.2 s; 7.5 u arc; a direct landing hit plus a 10 u ring; jump or dash to evade; then a **1.9 s "buried sword" punish window**), **Chromatic AMR Shield**: every **15 s** it re-tunes to the stance you are holding, so you have to swap. It flickers through all three colours for 2 s before each shift.
+- New SFX: `glint`, `blink`, `kunai`, `leap`, `quake`, `chroma`.
+
+### Verified in the browser pane (dev handle)
+Wave totals [10, 11, 0]; blink moved the Vanguard 16 u to 2.9 u from the player and went into the blink slash; 3 kunai fired, and the aim hook returns the Vanguard's position; phase 2 → summon 9 → shield tuned to the held stance (CYAN); leap → airborne (y 5.9) → `leap_land`; plates 6 → 3. No console errors apart from the expected backend-offline probes.
+
+### Not verified
+- Hands-on feel and balance of the new moves (e.g. 3 reflected kunai = 60% of the Vanguard's posture). Sound only checked in code, not by ear.
 
 ---
 

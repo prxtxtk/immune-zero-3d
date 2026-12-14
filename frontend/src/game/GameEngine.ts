@@ -79,7 +79,8 @@ function makeWaves(): WaveDef[] {
       start: 0,
       boss: false,
       mutations: false,
-      rules: [rule(EnemyType.Swarmer, 18, 8, 1.1, 1.0), rule(EnemyType.Elite, 2, 1, 12, 6)],
+      // 9 tactical stalkers + 1 Horned Elite Duelist: a deliberate duel, not a crowd
+      rules: [rule(EnemyType.Swarmer, 9, 5, 1.6, 1.0), rule(EnemyType.Elite, 1, 1, 12, 7)],
     },
     {
       name: 'SPORE BLOOM',
@@ -87,7 +88,8 @@ function makeWaves(): WaveDef[] {
       start: 35,
       boss: false,
       mutations: true,
-      rules: [rule(EnemyType.Swarmer, 36, 14, 0.8, 1.0), rule(EnemyType.Shooter, 6, 4, 3.5, 2.0)],
+      // 7 flankers + 4 spore-shooters supporting the Vanguard duel (max 2 swarmers swing at once)
+      rules: [rule(EnemyType.Swarmer, 7, 4, 1.8, 1.0), rule(EnemyType.Shooter, 4, 2, 4.0, 2.0)],
     },
     {
       name: 'MRSA-Ω',
@@ -95,7 +97,8 @@ function makeWaves(): WaveDef[] {
       start: 75,
       boss: true,
       mutations: true,
-      rules: [rule(EnemyType.Swarmer, 56, 12, 1.6, 6.0)],
+      // no flood: the Colossus summons small tactical packs (8–10) at its Phase 2 transition
+      rules: [],
     },
   ];
 }
@@ -109,6 +112,8 @@ const BLOOM_RADIUS = 0.35;
 const BLOOM_THRESHOLD = 0.72;
 /** Wave-2 mini-boss enters this many seconds into the wave. */
 const VANGUARD_AT = 10;
+/** Swarmers allowed to swing at once during the mission (the stress test uses 3). */
+const MISSION_ATTACKERS = 2;
 
 /** Owns the Three.js scene, the 60 FPS loop, combat routing, waves and the third-person camera. */
 export class GameEngine implements CombatHost {
@@ -223,6 +228,13 @@ export class GameEngine implements CombatHost {
     this.boss = new Boss(this.scene, this.fx, this.audio, COLOSSUS);
     this.vanguard = new Boss(this.scene, this.fx, this.audio, VANGUARD);
     this.swarm.bossBoltHook = (x, z) => this.boss.boltHit(x, z, this) || this.vanguard.boltHit(x, z, this);
+    this.swarm.bossAimHook = (out) => {
+      const b = this.vanguard.targetable ? this.vanguard : this.boss.targetable ? this.boss : null;
+      if (!b) return false;
+      out.set(b.pos.x, 0, b.pos.z);
+      return true;
+    };
+    this.swarm.maxSwarmAttackers = MISSION_ATTACKERS;
     this.hud = new HudOverlay(hudRoot);
     this.dashboard = new IntelDashboard(document.body, {
       onEngine: (e) => this.setEngine(e),
@@ -435,6 +447,7 @@ export class GameEngine implements CombatHost {
     this.weapons.reset();
     this.player.reset();
     this.swarm.reset();
+    this.swarm.maxSwarmAttackers = MISSION_ATTACKERS;
     this.boss.reset();
     this.vanguard.reset();
     this.vanguardSpawned = false;
@@ -468,6 +481,7 @@ export class GameEngine implements CombatHost {
     }
     this.stressMode = true;
     this.stressN = n;
+    this.swarm.maxSwarmAttackers = 3; // benchmark crowd keeps the original pacing
     this.swarm.stressTest(n, this.weapons.mutationsEnabled ? this.weapons.dominantResist() : -1);
     const brain = this.intel?.live ? ENGINE_LABELS[this.intel.engine] : 'browser heuristic';
     this.hud.banner(`STRESS TEST · ${n}`, `RL swarm agents · ${brain}`, '#22e6ff', 1.6);
@@ -479,6 +493,7 @@ export class GameEngine implements CombatHost {
     this.stressMode = false;
     this.stressN = 0;
     this.swarm.reset();
+    this.swarm.maxSwarmAttackers = MISSION_ATTACKERS;
     this.hud.banner('MISSION RESUMED', '', '#22e6ff', 1.2);
   }
 
@@ -927,7 +942,7 @@ export class GameEngine implements CombatHost {
       this.vanguard.spawn(Math.cos(a) * 9, Math.sin(a) * 9);
       this.arena.setTheme(1);
       this.lock = { kind: 'boss', boss: this.vanguard };
-      this.hud.banner('BIO-RONIN VANGUARD', 'A duelist challenges you · deflect the 3-hit rhythm · Mikiri the thrust', '#ffb347', 3.0);
+      this.hud.banner('BIO-RONIN VANGUARD', 'Lightning Step · deflect its Spore-Kunai back · Mikiri the piercing thrust', '#ffb347', 3.0);
       this.audio.banner();
     }
     const duelOn = this.vanguard.active && !this.vanguard.defeated;

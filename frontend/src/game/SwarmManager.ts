@@ -104,6 +104,11 @@ export class SwarmManager {
   provider: SwarmProvider;
   /** Optional hook so reflected bolts can hit the boss. Returns true if consumed. */
   bossBoltHook: ((x: number, z: number) => boolean) | null = null;
+  /** Where a deflected boss kunai flies back to (the boss that threw it). */
+  bossAimHook: ((out: THREE.Vector3) => boolean) | null = null;
+  /** Max swarmers allowed in wind-up/strike at once (mission duels use 2, stress test 3). */
+  maxSwarmAttackers = 3;
+  private readonly aimV = new THREE.Vector3();
   /** Index the engine highlighted as current deathblow candidate. */
   deathblowCandidate = -1;
   kills = 0;
@@ -623,7 +628,7 @@ export class SwarmManager {
         else tokens++;
       }
     }
-    const maxSwarmTokens = 3;
+    const maxSwarmTokens = this.maxSwarmAttackers;
     const maxTokens = 3;
 
     // AMR mutation spread
@@ -955,6 +960,23 @@ export class SwarmManager {
     this.audio.bolt();
   }
 
+  /** Boss Spore-Kunai: a fast hostile needle from (x,z) toward (tx,tz); deflecting it sends it back at the boss. */
+  fireBossKunai(x: number, z: number, tx: number, tz: number, speed: number): void {
+    if (this.boltCount >= BOLT_CAP) return;
+    const b = this.boltCount++;
+    const dx = tx - x;
+    const dz = tz - z;
+    const dl = Math.hypot(dx, dz) || 1;
+    this.bx[b] = x + (dx / dl) * 0.8;
+    this.bz[b] = z + (dz / dl) * 0.8;
+    this.bvx[b] = (dx / dl) * speed;
+    this.bvz[b] = (dz / dl) * speed;
+    this.blife[b] = 2.6;
+    this.bowner[b] = 0;
+    this.bsrc[b] = -1;
+    this.bsrcId[b] = -1;
+  }
+
   /** Destroy enemy spore-bolts inside a radius (Shockwave / Severance). Returns count. */
   vaporizeBolts(x: number, z: number, radius: number): number {
     let n = 0;
@@ -1004,7 +1026,12 @@ export class SwarmManager {
             const src = this.bsrc[b];
             let rx = -this.bvx[b];
             let rz = -this.bvz[b];
-            if (this.active[src] && this.id[src] === this.bsrcId[b]) {
+            if (src < 0) {
+              if (this.bossAimHook && this.bossAimHook(this.aimV)) {
+                rx = this.aimV.x - this.bx[b];
+                rz = this.aimV.z - this.bz[b];
+              }
+            } else if (this.active[src] && this.id[src] === this.bsrcId[b]) {
               rx = this.x[src] - this.bx[b];
               rz = this.z[src] - this.bz[b];
             }
@@ -1285,6 +1312,7 @@ export class SwarmManager {
       this.m4.setPosition(this.bx[b], 1.15, this.bz[b]);
       this.boltMesh.setMatrixAt(b, this.m4);
       if (this.bowner[b]) this.col.setRGB(1.5, 1.1, 0.35);
+      else if (this.bsrc[b] < 0) this.col.setRGB(1.6, 0.75, 0.2); // boss spore-kunai: hot amber needle
       else this.col.setRGB(1.3, 0.25, 1.3);
       this.boltMesh.setColorAt(b, this.col);
     }
