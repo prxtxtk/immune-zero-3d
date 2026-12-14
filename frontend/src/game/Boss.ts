@@ -326,6 +326,7 @@ export class Boss {
   private readonly sweepRing: THREE.Mesh;
   private readonly sweepMat: THREE.MeshBasicMaterial;
   private readonly light: THREE.PointLight;
+  private readonly lightOffset = new THREE.Vector3();
   private readonly col = new THREE.Color();
   private readonly cueP = new THREE.Vector3();
   private readonly tmpV = new THREE.Vector3();
@@ -372,7 +373,12 @@ export class Boss {
 
     this.light = new THREE.PointLight(colossus ? 0xff2040 : 0xffa040, 10, 14, 1.6);
     this.light.position.set(0, def.centerY + 0.5, 1.5);
-    this.group.add(this.light);
+    // the light lives at SCENE level (not in the hideable group): a light that vanishes with the boss
+    // changes the scene's light count, which forces every lit material to switch/recompile programs
+    // (a hitch when a boss appears or dies). Inactive = intensity 0, same light count always.
+    this.lightOffset.copy(this.light.position);
+    this.light.intensity = 0;
+    scene.add(this.light);
     this.group.visible = false;
     scene.add(this.group);
 
@@ -645,6 +651,7 @@ export class Boss {
     this.resist = -1;
     this.platesBrokenPhase = 0;
     this.group.visible = false;
+    this.light.intensity = 0;
     this.shadow.visible = false;
     this.reticle.visible = this.glyph.visible = this.line.visible = this.sweepRing.visible = false;
     for (let i = 0; i < this.plates.length; i++) {
@@ -1508,6 +1515,7 @@ export class Boss {
         if (this.timer <= 0) {
           this.state = 'dead';
           this.group.visible = false;
+          this.light.intensity = 0;
           this.shadow.visible = false;
           this.fx.burst(this.pos.x, def.centerY * 0.7, this.pos.z, 120, def.key === 'colossus' ? 0xff2040 : 0xffb347, 22, 1.2, 0.24, 0.5, 1.8);
           this.fx.ring(this.pos.x, this.pos.z, 0xffd34d, 20, 1.2);
@@ -2574,7 +2582,8 @@ export class Boss {
         this.auraMat.opacity = 0.55;
       }
     }
-    this.light.intensity = peril ? 26 : apo ? 18 : 10;
+    this.light.intensity = this.group.visible ? (peril ? 26 : apo ? 18 : 10) : 0;
+    this.light.position.copy(this.lightOffset).applyMatrix4(this.group.matrixWorld);
 
     this.reticle.visible = this.state === 'stagger';
     if (this.reticle.visible) {

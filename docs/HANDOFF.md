@@ -54,6 +54,38 @@ $env:LOCAL_INTEL_MODE='true';  .venv\Scripts\python.exe -m pytest tests\test_ws_
 
 ---
 
+## no-stutter — fix hitches during parries / combat spam  ✅ (2026-12-15)
+
+**Root cause:** three.js r187 draws every `transparent` + `DoubleSide` material in two passes. Between the passes it flips `material.side` and sets `needsUpdate`, which forces a full program re-resolve (`getParameters` + `getProgramCacheKey`) twice per such object every frame.
+- Measured 40 re-resolves per frame (light shafts, effect orbs and rings, the player's scarf, the slash trail). Material versions had passed 190,000.
+- That cost about 4 s of main-thread time per 36 s and produced constant garbage. At 144 Hz (6.9 ms budget) the main thread was about 90% busy, so any burst of combat effects pushed frames over budget.
+- Two smaller hitch sources:
+  - Shaders for pooled effects (which start hidden) compiled on first use, mid-fight.
+  - The boss PointLights sat inside the hideable boss groups, so a boss appearing or dying changed the light count. That made every lit material switch programs.
+
+**Fix**
+- `GameEngine.prepareMaterials()`, run once at boot:
+  - Sets `forceSinglePass` on transparent DoubleSide materials. This is visually identical for the additive effects.
+  - Precompiles every material with hidden objects briefly made visible, against the composer's render target.
+- `Boss.ts`: the boss lights live at scene level, follow the group's world matrix, and have intensity 0 while inactive.
+
+**Measured** (dev build, Edge `--app` on the RTX 3050, 144 Hz, same scripted scenario of 4 cold deflects + 4 slashes + guard/body/bolt hits, then 60 deflects with slash spam):
+
+| | Before | After |
+|---|---|---|
+| Program re-resolves per frame | 40 | 0.01 (5 cache hits in 572 frames) |
+| Worst frame, cold phase | 118–264 ms | 14.1 ms |
+| Worst frame, spam phase | 201–396 ms | 20.9 ms |
+| Frames over 25 ms | 4–10 | 0 |
+| Main-thread idle time | 3.1 s | 6.2 s |
+
+- Vanguard + Colossus spawns: worst frame 14.1 ms, with no new programs compiled.
+- Screenshot mid-deflect: the effects look unchanged, at 136 FPS.
+
+**Not verified:** hand-play; Intel-only GPU.
+
+---
+
 ## exe-smooth — fix frame drops in the desktop exe  ✅ (2026-12-15)
 
 **Cause (measured over CDP in the exe's own Edge `--app` window, 12 s per phase, 64-agent stress test)**

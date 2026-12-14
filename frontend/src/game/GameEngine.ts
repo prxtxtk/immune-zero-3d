@@ -457,6 +457,7 @@ export class GameEngine implements CombatHost {
       this.start();
       this.input.requestLock();
     });
+    this.prepareMaterials();
     this.lastNow = performance.now();
     this.renderer.setAnimationLoop((now) => {
       // an exception would stop three's rAF chain for good: log it (throttled) and keep running
@@ -469,6 +470,43 @@ export class GameEngine implements CombatHost {
         }
       }
     });
+  }
+
+  /**
+   * Stutter fixes, run once after every mesh/pool exists:
+   * 1. three.js draws transparent DoubleSide materials in TWO passes, flipping `material.side` and
+   *    bumping `material.version` in between -> a full program re-resolve (getParameters + cache key)
+   *    twice per such object EVERY frame (measured: 40 per frame, about 12% of the frame budget,
+   *    plus garbage). `forceSinglePass` draws both faces at once; identical for additive FX.
+   * 2. three only compiles a material the first time an object using it is drawn, and every pooled FX
+   *    mesh starts hidden -> the first parry / ring / slash of a session paid a shader compile
+   *    mid-fight. Precompile everything once here (hidden objects briefly made visible).
+   */
+  private prepareMaterials(): void {
+    const hidden: THREE.Object3D[] = [];
+    this.scene.traverse((o) => {
+      const mats = (o as THREE.Mesh).material;
+      if (mats) {
+        for (const m of Array.isArray(mats) ? mats : [mats]) {
+          if (m.transparent && m.side === THREE.DoubleSide) m.forceSinglePass = true;
+        }
+      }
+      if (!o.visible) {
+        hidden.push(o);
+        o.visible = true;
+      }
+    });
+    try {
+      // the scene is drawn into the composer's render target (no tone mapping there) when bloom is on
+      const target = this.composer ? this.composer.readBuffer : null;
+      this.renderer.setRenderTarget(target);
+      this.renderer.compile(this.scene, this.camera);
+    } catch (e) {
+      console.warn('[immune-zero] shader precompile skipped', e);
+    } finally {
+      this.renderer.setRenderTarget(null);
+      for (const o of hidden) o.visible = false;
+    }
   }
 
   // ------------------------------------------------------------------ CombatHost
