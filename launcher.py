@@ -80,6 +80,26 @@ def wait_healthy(url: str, timeout_s: float = 120.0) -> dict | None:
     return None
 
 
+def warm_engines(engines: list[str]) -> None:
+    """Load/compile every engine and run one batch BEFORE the window opens, so the first switch to an
+    engine mid-fight never stalls on model loading or iGPU kernel compilation."""
+    import numpy as np
+
+    from backend import intel_swarm
+    from ml.grid_encoder import random_scene
+
+    player, threats, agents = random_scene(np.random.default_rng(0), 64, 5)
+    grid, scal = intel_swarm.encode([float(v) for v in player], threats, agents)
+    for name in engines:
+        t0 = time.perf_counter()
+        try:
+            for _ in range(3):
+                intel_swarm.manager.infer(name, grid, scal)
+            print(f"[launcher] warmed {name} in {(time.perf_counter() - t0) * 1000:.0f} ms")
+        except Exception as exc:  # noqa: BLE001 — a missing device must not stop the app
+            print(f"[launcher] could not warm {name}: {exc}")
+
+
 def find_app_browser() -> str | None:
     """msedge (ships with Windows 11) first, then Chrome."""
     pf = os.getenv("ProgramFiles", r"C:\Program Files")
@@ -113,6 +133,12 @@ def open_window(url: str, data: Path) -> subprocess.Popen[bytes] | None:
             "--no-default-browser-check",
             "--autoplay-policy=no-user-gesture-required",
         ]
+        # Dual-GPU laptops: Edge/Chrome default to the integrated GPU, which also runs the OpenVINO
+        # iGPU engines; measured here (UHD + RTX 3050, 144 Hz): ~48 fps with 50-150 frames >25 ms per
+        # 12 s on the iGPU vs a steady 141-144 fps with 0-1 such frames on the dGPU. No-op on single-GPU
+        # machines. IMMUNE_RENDER_GPU=integrated keeps WebGL on the Intel iGPU.
+        if os.getenv("IMMUNE_RENDER_GPU", "high-performance").lower() != "integrated":
+            args.append("--force_high_performance_gpu")
         try:
             print(f"[launcher] opening app window: {Path(exe).name} --app={url}")
             return subprocess.Popen(args)
@@ -128,8 +154,8 @@ def main() -> int:
     configure_env(data)
     port = free_port(PREFERRED_PORT)
     url = f"http://{HOST}:{port}"
-    print(f"[launcher] Immune Zero 3D — local Intel mode, data in {data}")
-    print("[launcher] loading OpenVINO + PyTorch …")
+    print(f"[launcher] Immune Zero 3D - local Intel mode, data in {data}")
+    print("[launcher] loading OpenVINO + PyTorch ...")
 
     import uvicorn
 
@@ -144,7 +170,8 @@ def main() -> int:
         print(f"[launcher] server did not become healthy at {url}")
         server.should_exit = True
         return 1
-    print(f"[launcher] ready at {url} · mode={health.get('mode')} · engines={', '.join(health.get('engines', []))}")
+    print(f"[launcher] ready at {url} | mode={health.get('mode')} | engines={', '.join(health.get('engines', []))}")
+    warm_engines(list(health.get("engines", [])))
 
     if os.getenv("IMMUNE_NO_WINDOW", "").lower() == "true":  # headless (smoke tests)
         print("[launcher] IMMUNE_NO_WINDOW=true: serving without a window; Ctrl+C to quit")
@@ -157,7 +184,7 @@ def main() -> int:
             started = time.monotonic()
             proc.wait()
             if time.monotonic() - started > 5:
-                print("[launcher] app window closed — shutting down")
+                print("[launcher] app window closed - shutting down")
                 return 0
             # the browser handed the window to an already-running instance: keep serving
             print("[launcher] app window is owned by a running browser; close this console to quit")

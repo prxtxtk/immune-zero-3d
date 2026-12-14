@@ -54,6 +54,28 @@ $env:LOCAL_INTEL_MODE='true';  .venv\Scripts\python.exe -m pytest tests\test_ws_
 
 ---
 
+## exe-smooth — fix frame drops in the desktop exe  ✅ (2026-12-15)
+
+**Cause (measured over CDP in the exe's own Edge `--app` window, 12 s per phase, 64-agent stress test)**
+- Edge defaults to the **Intel UHD iGPU** on this dual-GPU laptop (RTX 3050, 144 Hz panel). The game was GPU-bound there at about 48 fps: frames p50 20.7 ms, p95 28–35 ms, with 52–152 frames over 25 ms per phase.
+- On top of that, the first switch to a not-yet-loaded engine stalled once (2.6 s seen on PyTorch).
+
+**Fix (`launcher.py`)**
+- The app window starts with `--force_high_performance_gpu` (opt out with `IMMUNE_RENDER_GPU=integrated`). On machines with a single GPU this flag does nothing.
+- `warm_engines()` loads, compiles and runs all 5 engines before the window opens: about 1.5 s with a warm OV cache, of which the iGPU FP16 compile is 0.85 s.
+- Launcher console output is now ASCII; it was garbled in the cp1252 console.
+
+**After the fix**
+- On the RTX 3050: **141–144 fps** (p50 6.9 ms, p95 7.1 ms, 0–1 frames over 25 ms) with INT8 CPU, PyTorch and AUTO at 64 agents.
+- In the rebuilt exe launched normally, `nvidia-smi` lists its Edge GPU process as C+G on the RTX 3050. The window closes cleanly.
+- The exe is 259,830,407 bytes.
+
+**Not verified**
+- Frame pacing on an Intel-only (Iris Xe) machine, where rendering still shares the iGPU with the OpenVINO FP16/AUTO engines.
+- Gaps in the probe while the window was behind other windows are visibility throttling, not game stalls.
+
+---
+
 ## desktop-exe — standalone offline `dist\ImmuneZero3D.exe`  ✅ (2026-12-15)
 
 **Built**
