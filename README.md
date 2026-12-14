@@ -154,7 +154,7 @@ Double-click the exe and it does the rest:
 - serves the game from the same process, with no network needed;
 - opens a borderless Edge or Chrome `--app` window.
 
-Closing the window stops everything. On dual-GPU laptops the window renders on the discrete GPU (set `IMMUNE_RENDER_GPU=integrated` to keep it on the Intel iGPU), and all 5 engines are warmed up before it opens so switching engines never stalls. The leaderboard (SQLite) and the OpenVINO compile cache live in `%LOCALAPPDATA%\ImmuneZero3D`.
+Closing the window stops everything. By default everything runs on Intel: WebGL renders on the Intel integrated GPU, next to the OpenVINO CPU and iGPU engines, and the dashboard shows the render GPU. The game steps its render resolution down (100/85/72/60%) when a weak iGPU can't hold about 60 fps. Start it with `ImmuneZero3D.exe --dgpu` to render on a discrete GPU instead. All 5 engines are warmed up before the window opens, so switching engines never stalls. The leaderboard (SQLite) and the OpenVINO compile cache live in `%LOCALAPPDATA%\ImmuneZero3D`.
 
 Engines: PyTorch FP32, OV FP32 CPU, OV INT8 CPU, OV FP16 iGPU, and **OV INT8 NPU / AUTO**. That last one uses the Intel NPU when present; otherwise it uses `AUTO` restricted to the Intel iGPU and CPU, so a discrete NVIDIA GPU is never picked.
 

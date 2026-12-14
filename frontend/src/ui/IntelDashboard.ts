@@ -25,6 +25,8 @@ export interface DashboardState {
   provider: IntelWebSocketSwarmProvider | null;
   stressN: number;
   agents: number;
+  /** current adaptive render resolution (1 = full) */
+  renderScale: number;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, parent?: HTMLElement, html?: string): HTMLElementTagNameMap[K] {
@@ -54,6 +56,9 @@ export class IntelDashboard {
   private readonly detail: HTMLElement;
   private readonly sys: Record<'fps' | 'tick' | 'cpu' | 'device', HTMLElement>;
   private readonly offlinePill: HTMLElement;
+  private readonly gpuLine: HTMLElement;
+  private gpuName = '';
+  private lastGpuText = '';
   private mode: DashMode = 'checking';
   private bench: BenchmarkRow[] = [];
   /** EMA of measured infer_ms per `${engine}@${batchBucket}` (this session). */
@@ -122,6 +127,8 @@ export class IntelDashboard {
       return v;
     };
     this.sys = { fps: cell('RENDER FPS'), tick: cell('AI TICK HZ'), cpu: cell('CPU %'), device: el('div', 'mt-1.5 text-[10px] text-slate-300 truncate', this.root, '') };
+    // which GPU draws the game (WebGL renderer string) + the adaptive render resolution
+    this.gpuLine = el('div', 'mt-0.5 text-[10px] text-slate-400 truncate', this.root, '');
     this.offlinePill = el('div', 'mt-1.5 hidden text-center text-[10px] font-bold tracking-widest py-1 rounded bg-emerald-400/15 text-emerald-300', this.root, '100% ON-DEVICE • OFFLINE READY');
     el('div', 'mt-1.5 text-[9px] text-slate-500', this.root, 'B cycles engine · N cycles stress test · Esc frees the mouse');
 
@@ -228,8 +235,21 @@ export class IntelDashboard {
     return null;
   }
 
+  /** WebGL renderer name, e.g. "Intel(R) UHD Graphics" (read once from the GPU by the engine). */
+  setRenderGpu(name: string): void {
+    this.gpuName = name;
+  }
+
   update(s: DashboardState, dt: number): void {
     this.sys.fps.textContent = s.fps.toFixed(0);
+    if (this.gpuName) {
+      const txt = `WebGL render · ${this.gpuName} · ${Math.round(s.renderScale * 100)}% res`;
+      if (txt !== this.lastGpuText) {
+        this.lastGpuText = txt;
+        this.gpuLine.textContent = txt;
+        this.gpuLine.title = txt;
+      }
+    }
     const p = s.provider;
     for (const [i, b] of this.stressBtns.entries()) {
       const on = s.stressN === STRESS[i];

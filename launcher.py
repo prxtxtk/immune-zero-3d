@@ -133,12 +133,14 @@ def open_window(url: str, data: Path) -> subprocess.Popen[bytes] | None:
             "--no-default-browser-check",
             "--autoplay-policy=no-user-gesture-required",
         ]
-        # Dual-GPU laptops: Edge/Chrome default to the integrated GPU, which also runs the OpenVINO
-        # iGPU engines; measured here (UHD + RTX 3050, 144 Hz): ~48 fps with 50-150 frames >25 ms per
-        # 12 s on the iGPU vs a steady 141-144 fps with 0-1 such frames on the dGPU. No-op on single-GPU
-        # machines. IMMUNE_RENDER_GPU=integrated keeps WebGL on the Intel iGPU.
-        if os.getenv("IMMUNE_RENDER_GPU", "high-performance").lower() != "integrated":
+        # All-Intel by default: WebGL renders on the Intel integrated GPU (Edge/Chrome's default on
+        # dual-GPU laptops) next to the OpenVINO CPU/iGPU engines, and the game's adaptive resolution
+        # keeps it at 60+ fps. `--dgpu` or IMMUNE_RENDER_GPU=high-performance renders on a discrete GPU
+        # instead (no-op on single-GPU machines).
+        want_dgpu = "--dgpu" in sys.argv or os.getenv("IMMUNE_RENDER_GPU", "integrated").lower() == "high-performance"
+        if want_dgpu:
             args.append("--force_high_performance_gpu")
+        print(f"[launcher] render GPU: {'high-performance (discrete) GPU' if want_dgpu else 'Intel integrated GPU (default; --dgpu for a discrete GPU)'}")
         try:
             print(f"[launcher] opening app window: {Path(exe).name} --app={url}")
             return subprocess.Popen(args)

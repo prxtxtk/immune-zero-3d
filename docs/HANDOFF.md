@@ -54,6 +54,37 @@ $env:LOCAL_INTEL_MODE='true';  .venv\Scripts\python.exe -m pytest tests\test_ws_
 
 ---
 
+## all-intel-demo — the exe renders on the Intel iGPU by default  ✅ (2026-12-15)
+
+**Why:** the demo video must show Intel hardware end to end (spec: "demo runs on Intel CPU & Iris Xe iGPU"). The `exe-smooth` default rendered on the RTX 3050; that default is now reversed.
+
+**Changes**
+- `launcher.py`: no `--force_high_performance_gpu` unless `--dgpu` or `IMMUNE_RENDER_GPU=high-performance`. The console prints which render GPU is in use.
+- Dashboard: a new line, "WebGL render · <GPU> · <res>%". The GPU name is parsed from `WEBGL_debug_renderer_info`, e.g. "Intel(R) UHD Graphics".
+- `GameEngine.adaptResolution()`:
+  - Uses 1 s windows of real frame time.
+  - 2 slow windows (under ~57 fps) step the pixel ratio down 1 → 0.85 → 0.72 → 0.6; 6 fast windows (over 100 fps) step it back up.
+  - Pauses and hidden periods are ignored. A strong GPU never leaves 100%.
+
+**Measured on the Intel UHD (this laptop: single-channel memory, 144 Hz panel), Edge `--app`, 30 s parry + slash spam, OpenVINO INT8 live**
+- The scaler reached 60% in about 7 s. Then: 55–66 fps on the timeline; last 15 s 54.9 fps, p50 20.5 ms, p95 28.2 ms, max 48.4 ms, 0 frames over 50 ms. The first 5 s (at 100%) were 42 fps with a 131.7 ms max.
+- A/B over 4 s windows:
+
+  | Setting | FPS |
+  |---|---|
+  | Bloom on, 100% | 42 |
+  | Bloom on, 60% | 45.8 |
+  | Bloom off, 60% | 58.8 (p50 14.2 ms) |
+  | Bloom off, 100% | 51.8 |
+  | HUD `backdrop-filter` off | 42 → 44.5 (negligible) |
+
+- The main thread is 75% busy, about a third of it native WebGL calls, which means GPU backpressure. **The UHD is the ceiling**, and the 144 Hz panel quantizes 14–21 ms frames to 48 fps with occasional 72. **Record the demo with the display at 60 Hz**: the frames then fit the 16.7 ms window.
+- A fresh Edge profile's `edge://sync-confirmation-dialog` stays hidden; only the game window is visible.
+
+**Not verified:** the 60 Hz panel setting (I didn't change your display); Iris Xe dual-channel (expected about 2× the UHD).
+
+---
+
 ## no-stutter — fix hitches during parries / combat spam  ✅ (2026-12-15)
 
 **Root cause:** three.js r187 draws every `transparent` + `DoubleSide` material in two passes. Between the passes it flips `material.side` and sets `needsUpdate`, which forces a full program re-resolve (`getParameters` + `getProgramCacheKey`) twice per such object every frame.

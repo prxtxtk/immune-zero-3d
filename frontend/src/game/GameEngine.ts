@@ -108,6 +108,22 @@ type GameState = 'menu' | 'playing' | 'paused' | 'ended';
 type LockTarget = { kind: 'boss'; boss: Boss } | { kind: 'swarm'; slot: number; id: number };
 
 /** Restrained, cinematic bloom: only crisp accents and parry sparks glow. */
+/** adaptive render resolution steps (pixel ratio); see GameEngine.adaptResolution */
+const RENDER_SCALES = [1, 0.85, 0.72, 0.6];
+
+/** "ANGLE (Intel, Intel(R) UHD Graphics (0x00004626) Direct3D11 vs_5_0 ps_5_0, D3D11)" -> "Intel(R) UHD Graphics" */
+function webglRendererName(renderer: THREE.WebGLRenderer): string {
+  try {
+    const gl = renderer.getContext();
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const raw = String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+    const angle = /^ANGLE \([^,]+, (.+?)(?: \(0x[0-9a-fA-F]+\))?(?: Direct3D.*| OpenGL.*| Vulkan.*)?, [^,]+\)$/.exec(raw);
+    return angle ? angle[1] : raw;
+  } catch {
+    return '';
+  }
+}
+
 const BLOOM_STRENGTH = 0.42;
 const BLOOM_RADIUS = 0.35;
 const BLOOM_THRESHOLD = 0.72;
@@ -265,6 +281,13 @@ export class GameEngine implements CombatHost {
   private readonly stats = { deflects: 0, mikiris: 0, deathblows: 0 };
   private fps = 60;
   private lastNow = 0;
+  // adaptive render resolution: weak GPUs (e.g. Intel UHD) step the internal resolution down until the
+  // game holds 60+ fps; strong GPUs never leave 100%. See adaptResolution().
+  private scaleIdx = 0;
+  private scaleWinT = 0;
+  private scaleWinFrames = 0;
+  private scaleSlowWins = 0;
+  private scaleFastWins = 0;
 
   private readonly slashOut: SlashResult = { hits: 0, resisted: 0, effective: 0, unresisted: 0 };
 
@@ -338,6 +361,7 @@ export class GameEngine implements CombatHost {
       onEngine: (e) => this.setEngine(e),
       onStress: (n) => (n > 0 ? this.stressTest(n) : this.exitStress()),
     });
+    this.dashboard.setRenderGpu(webglRendererName(this.renderer));
     // the controls card now lives on the left, clear of the dock: always visible (H hides it)
     this.hud.setControlsVisible(true);
     this.endModal = new EndModal(document.body);
@@ -856,7 +880,41 @@ export class GameEngine implements CombatHost {
 
   // ------------------------------------------------------------------ frame
 
+  /**
+   * Adaptive render resolution. Over 1 s windows of real frame time while playing: 2 slow windows in a
+   * row (avg frame > 17.5 ms, i.e. under ~57 fps) step the pixel ratio down; 6 fast windows in a row
+   * (avg < 10 ms) step it back up. Steps are coarse and rare because each one reallocates the bloom
+   * targets. A 60 Hz display at a steady 60 fps never triggers either; a strong GPU stays at 100%.
+   */
+  private adaptResolution(rawDt: number): void {
+    if (this.state !== 'playing' || document.hidden || rawDt > 0.25) {
+      this.scaleWinT = this.scaleWinFrames = 0; // pauses / tab switches aren't GPU load
+      return;
+    }
+    this.scaleWinT += rawDt;
+    this.scaleWinFrames++;
+    if (this.scaleWinT < 1) return;
+    const avg = this.scaleWinT / this.scaleWinFrames;
+    this.scaleWinT = this.scaleWinFrames = 0;
+    this.scaleSlowWins = avg > 1 / 57 ? this.scaleSlowWins + 1 : 0;
+    this.scaleFastWins = avg < 1 / 100 ? this.scaleFastWins + 1 : 0;
+    let next = this.scaleIdx;
+    if (this.scaleSlowWins >= 2 && this.scaleIdx < RENDER_SCALES.length - 1) next++;
+    else if (this.scaleFastWins >= 6 && this.scaleIdx > 0) next--;
+    if (next !== this.scaleIdx) {
+      this.scaleIdx = next;
+      this.scaleSlowWins = this.scaleFastWins = 0;
+      this.renderer.setPixelRatio(RENDER_SCALES[next]);
+      this.resize();
+    }
+  }
+
+  get renderScale(): number {
+    return RENDER_SCALES[this.scaleIdx];
+  }
+
   private frame(now: number): void {
+    this.adaptResolution(Math.max(0, (now - this.lastNow) / 1000));
     const realDt = Math.min(0.05, Math.max(0, (now - this.lastNow) / 1000));
     this.lastNow = now;
     if (realDt > 0) this.fps += (1 / realDt - this.fps) * 0.05;
@@ -938,7 +996,7 @@ export class GameEngine implements CombatHost {
       this.camera,
       realDt,
     );
-    this.dashboard.update({ fps: this.fps, provider: this.intel, stressN: this.stressN, agents: this.swarm.alive }, realDt);
+    this.dashboard.update({ fps: this.fps, provider: this.intel, stressN: this.stressN, agents: this.swarm.alive, renderScale: this.renderScale }, realDt);
     this.renderFrame(realDt);
   }
 
