@@ -1,0 +1,25 @@
+# Render Blueprint — Mode A (hosted) backend only.
+# REST + leaderboard/AMR telemetry; ZERO ML libraries (fits the 512 MB free tier).
+# The OpenVINO swarm (WS /ws/swarm) is Mode B and only runs on the local Intel laptop.
+services:
+  - type: web
+    name: immune-zero-3d-api
+    runtime: python
+    plan: free
+    rootDir: .
+    buildCommand: pip install -r backend/requirements-hosted.txt
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: LOCAL_INTEL_MODE
+        value: "false"
+      # Neon / Supabase Postgres URL (postgres:// or postgresql:// is normalised to psycopg).
+      # Without it the API falls back to SQLite, which Render's free tier wipes on every redeploy.
+      - key: DATABASE_URL
+        sync: false
+      # Comma-separated allowed frontend origins, e.g. https://immune-zero-3d.vercel.app
+      - key: CORS_ORIGINS
+        sync: false
