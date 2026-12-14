@@ -422,6 +422,117 @@ export class AudioSynth {
     this.noise(0.5, 0.12, 'bandpass', 2000, 8000, 5);
   }
 
+  /** Iai charged: a held breath, then a bright blade-ring. */
+  iaiReady(): void {
+    if (!this.gate('iaiReady', 200)) return;
+    this.fm(1760, 3.01, 900, 0.5, 0.05);
+    this.tone(3520, 0.4, 'sine', 0.03, 3520, 0.03, 0.002);
+  }
+
+  /** Iai Flash: violent tearing whoosh with a delayed steel ring. */
+  iai(): void {
+    if (!this.gate('iai', 120)) return;
+    this.noise(0.18, 0.55, 'bandpass', 6000, 700, 2.5);
+    this.noise(0.05, 0.5, 'highpass', 8000, 8000, 0.7);
+    this.fm(2200, 1.41, 2400, 0.6, 0.07, 0.06);
+    this.tone(90, 0.3, 'sine', 0.3, 40, 0.02, 0.004, this.shaper);
+  }
+
+  /** Deflect chain: each consecutive perfect deflect rings a step higher. */
+  chain(level: number): void {
+    if (!this.gate('chain', 40)) return;
+    const f = 880 * Math.pow(1.122, Math.min(8, level));
+    this.tone(f, 0.25, 'triangle', 0.05, f, 0.03);
+    this.tone(f * 1.5, 0.3, 'sine', 0.03, f * 1.5, 0.06);
+  }
+
+  /** Riposte connects: heavy chopped hit with a gold shimmer. */
+  riposte(): void {
+    if (!this.gate('riposte', 80)) return;
+    this.tone(150, 0.25, 'sine', 0.45, 55, 0, 0.004, this.shaper);
+    this.noise(0.12, 0.4, 'bandpass', 1800, 500, 2);
+    this.fm(1480, 2.0, 1200, 0.4, 0.05, 0.02);
+  }
+
+  /** Thousand-Cut Lysis: one razor cut of the sequence (pitch climbs with the cut index). */
+  ultCut(i: number): void {
+    const p = 1 + i * 0.06;
+    this.noise(0.1, 0.42, 'bandpass', 7000 * p, 1500 * p, 3);
+    this.tone(2600 * p, 0.12, 'sine', 0.035, 1200 * p);
+  }
+
+  /** The sheathe: a single tiny "kin", silence, then everything detonates. */
+  ultSheathe(): void {
+    if (!this.gate('sheathe', 300)) return;
+    this.fm(3135, 2.76, 1600, 1.6, 0.09);
+    this.tone(6270, 1.2, 'sine', 0.03, 6270, 0.01, 0.002);
+  }
+
+  /** Hidden phase: reverse swell into a choir of detuned saws and a heartbeat. */
+  resurrect(): void {
+    if (!this.gate('resurrect', 1000)) return;
+    this.noise(2.2, 0.35, 'bandpass', 120, 3200, 1.2);
+    for (const [f, d] of [
+      [110, 1.0],
+      [138.6, 1.15],
+      [164.8, 1.3],
+      [220, 1.45],
+    ] as const) {
+      this.tone(f, 2.6, 'sawtooth', 0.06, f * 1.01, d, 0.6);
+    }
+    for (let k = 0; k < 3; k++) this.tone(55, 0.35, 'sine', 0.6, 30, 2.2 + k * 0.55, 0.004, this.shaper);
+  }
+
+  /** Counter stance: blade slides back into the scabbard (rising shing). */
+  counterStance(): void {
+    if (!this.gate('counter', 300)) return;
+    this.noise(0.4, 0.25, 'bandpass', 1500, 6500, 6);
+    this.fm(2637, 2.01, 500, 0.6, 0.04, 0.35);
+  }
+
+  /** Ground hazard telegraph: low warble. */
+  hazardWarn(): void {
+    if (!this.gate('hwarn', 250)) return;
+    this.tone(220, 0.5, 'square', 0.035, 180);
+    this.tone(233, 0.5, 'square', 0.03, 190);
+  }
+
+  /** Ground hazard erupts. */
+  hazardBoom(): void {
+    if (!this.gate('hboom', 70)) return;
+    this.tone(75, 0.45, 'sine', 0.45, 30, 0, 0.004, this.shaper);
+    this.noise(0.35, 0.35, 'lowpass', 2200, 150, 0.8);
+  }
+
+  /** Colossus grab connects: crunch + muffled impact. */
+  grab(): void {
+    if (!this.gate('grab', 200)) return;
+    this.noise(0.25, 0.5, 'bandpass', 700, 200, 2);
+    this.tone(60, 0.5, 'sine', 0.6, 25, 0.05, 0.004, this.shaper);
+  }
+
+  /** Heavy boss footfall. */
+  bossStep(heavy = 1): void {
+    if (!this.gate('bstep', 140)) return;
+    this.tone(48, 0.28, 'sine', 0.35 * heavy, 30, 0, 0.004, this.shaper);
+    this.noise(0.12, 0.12 * heavy, 'lowpass', 600, 120);
+  }
+
+  /** Player footfall / landing: soft grit. */
+  step(land = false): void {
+    if (!this.gate('step', 90)) return;
+    this.noise(land ? 0.12 : 0.06, land ? 0.16 : 0.05, 'bandpass', land ? 900 : 1600, 500, 1.2);
+    if (land) this.tone(110, 0.12, 'sine', 0.12, 60);
+  }
+
+  /** Distant lightning in the Citadel / Apotheosis skies. */
+  thunder(): void {
+    if (!this.gate('thunder', 2000)) return;
+    this.noise(0.08, 0.25, 'highpass', 3000, 3000, 0.7);
+    this.noise(1.6, 0.22, 'lowpass', 900, 60, 0.7, 0.05);
+    this.tone(40, 1.4, 'sine', 0.2, 28, 0.1, 0.1);
+  }
+
   bossRoar(): void {
     if (!this.gate('roar', 300)) return;
     for (const f of [62, 93, 124]) this.tone(f, 1.1, 'sawtooth', 0.09, f * 0.7, 0, 0.12);

@@ -49,6 +49,19 @@ canvas {
   will-change: transform, opacity;
 }
 
+/* hit-combo counter pop */
+.combo-pop {
+  animation: comboPop 180ms cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+@keyframes comboPop {
+  from {
+    transform: scale(1.45) skewX(-8deg);
+  }
+  to {
+    transform: scale(1) skewX(0);
+  }
+}
+
 .banner-in {
   animation: bannerIn 260ms ease-out;
 }

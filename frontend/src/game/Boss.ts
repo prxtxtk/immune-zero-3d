@@ -19,6 +19,58 @@ const PERIL_HOLD_CHANCE = 0.35;
 /** Combo -> perilous thrust mix-up: wind-up after the feint cancel. */
 const FEINT_WINDUP = 0.62;
 
+/** Hidden-phase transformation length (collapse → rise). */
+const RESURRECT_TIME = 3.6;
+/** Apotheosis Nova: charge time and safe-zone radius. */
+const NOVA_TIME = 3.4;
+const SAFE_R = 3.4;
+
+type MoveId =
+  | 'combo'
+  | 'comboSweep'
+  | 'comboThrust'
+  | 'comboHold'
+  | 'thrust'
+  | 'sweep'
+  | 'leap'
+  | 'plates'
+  | 'grab'
+  | 'fissure'
+  | 'rain'
+  | 'blink'
+  | 'kunai'
+  | 'counter'
+  | 'phantom'
+  | 'bladeRing'
+  | 'nova';
+
+interface MoveSpec {
+  id: MoveId;
+  /** selection weight */
+  w: number;
+  /** 'close' = only inside striking range, 'far' = only outside it, 'any' */
+  range: 'close' | 'far' | 'any';
+  /** seconds before this move can be picked again */
+  cd: number;
+}
+
+/** A telegraphed ground hazard: a crimson fissure line or a spore-rain circle. */
+interface Hazard {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  kind: 'circle' | 'line';
+  active: boolean;
+  boomed: boolean;
+  x: number;
+  z: number;
+  r: number;
+  dx: number;
+  dz: number;
+  len: number;
+  t: number;
+  delay: number;
+}
+
 export interface BossDef {
   key: 'vanguard' | 'colossus';
   name: string;
@@ -31,6 +83,10 @@ export interface BossDef {
   /** wind-ups per combo hit; the last hit is the heavy overhead */
   combo1: readonly number[];
   combo2: readonly number[];
+  /** hidden third phase combo (Colossus Apotheosis) */
+  combo3?: readonly number[];
+  /** a secret extra Deathblow phase revealed only after the last visible pip breaks */
+  hiddenPhase?: boolean;
   hasSweep: boolean;
   hasSummon: boolean;
   /** Vanguard: Lightning Step blink-slash + Spore-Kunai volley */
@@ -53,11 +109,12 @@ export const VANGUARD: BossDef = {
   key: 'vanguard',
   name: 'BIO-RONIN VANGUARD',
   radius: 1.0,
-  hp: 340,
-  posture: 170,
-  phases: 1,
+  hp: 380,
+  posture: 190,
+  // Phase 2 "Twin-Fang": draws a second blade — 5-hit string with a held 3rd beat to bait early deflects
+  phases: 2,
   combo1: [0.42, 0.48, 0.58],
-  combo2: [0.42, 0.48, 0.58],
+  combo2: [0.4, 0.3, 0.66, 0.28, 0.5],
   hasSweep: false,
   hasSummon: false,
   hasBlink: true,
@@ -85,6 +142,9 @@ export const COLOSSUS: BossDef = {
   // Phase 2: 4-hit accelerating flurry, each wind-up shorter than the last (Genichiro rhythm)
   combo1: [0.5, 0.55, 0.95],
   combo2: [0.56, 0.44, 0.34, 0.27],
+  // Hidden Apotheosis: 5 hits, two fast, a long held beat, then a snap
+  combo3: [0.5, 0.3, 0.3, 0.85, 0.24],
+  hiddenPhase: true,
   hasSweep: true,
   hasSummon: true,
   hasBlink: false,
@@ -118,6 +178,13 @@ export type BossState =
   | 'leap_windup'
   | 'leap'
   | 'leap_land'
+  | 'plates'
+  | 'grab_windup'
+  | 'grab'
+  | 'cast'
+  | 'counter'
+  | 'nova'
+  | 'resurrect'
   | 'stagger'
   | 'phasebreak'
   | 'dying'
@@ -176,6 +243,30 @@ export class Boss {
   private leapTx = 0;
   private leapTz = 0;
   private shockR = 0;
+  // ---- movement brain: circle-strafing duelist footwork instead of a static approach
+  private strafeDir = 1;
+  private strafeT = 0;
+  private strafeAmp = 0.5;
+  private hopT = 0;
+  private hopSpeed = 0;
+  private stepSign = 0;
+  private pendingStep = false;
+  // ---- move selection (weighted, per-move cooldowns, anti-repeat)
+  private lastMove: MoveId | '' = '';
+  private readonly moveCd = new Map<MoveId, number>();
+  private comboVariant: 'std' | 'sweepEnd' | 'thrustEnd' | 'hold' = 'std';
+  private platesLeft = 0;
+  private sweepLeft = 0;
+  private blinkHits = 1;
+  private castKind: 'fissure' | 'rain' = 'fissure';
+  private novaDone = false;
+  private readonly safe = new THREE.Vector2();
+  // ---- ground hazards (fissure lines / spore-rain circles) + nova safe zone
+  private readonly hazards: Hazard[] = [];
+  private readonly safeMesh: THREE.Mesh;
+  private readonly safeMat: THREE.MeshBasicMaterial;
+  /** Vanguard's second blade (Twin-Fang, phase 2) */
+  private bladeL: THREE.Object3D | null = null;
   /** per-plate fly-off timer (>0 = flying away), launch angle, and gone flag */
   private readonly plateFly: number[] = [];
   private readonly plateAng: number[] = [];
@@ -296,6 +387,28 @@ export class Boss {
     this.sweepRing = new THREE.Mesh(ringGeo, this.sweepMat);
     this.sweepRing.visible = false;
     scene.add(this.sweepRing);
+
+    // ground hazards: crimson fissure lines (unit plane extending +z) and spore-rain discs
+    const lineG = new THREE.PlaneGeometry(1, 1);
+    lineG.rotateX(-Math.PI / 2);
+    lineG.translate(0, 0, 0.5);
+    const discG = new THREE.CircleGeometry(1, 40);
+    discG.rotateX(-Math.PI / 2);
+    for (let k = 0; k < 12; k++) {
+      const kind: Hazard['kind'] = k < 6 ? 'line' : 'circle';
+      const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 0.05, 0.12), transparent: true, opacity: 0, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+      const mesh = new THREE.Mesh(kind === 'line' ? lineG : discG, mat);
+      mesh.visible = false;
+      mesh.renderOrder = 3;
+      scene.add(mesh);
+      this.hazards.push({ mesh, mat, kind, active: false, boomed: false, x: 0, z: 0, r: 1, dx: 0, dz: 1, len: 1, t: 0, delay: 1 });
+    }
+    // Apotheosis Nova safe zone (cyan)
+    this.safeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.2, 1.4, 1.6), transparent: true, opacity: 0, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+    this.safeMesh = new THREE.Mesh(new THREE.RingGeometry(0.82, 1, 64), this.safeMat);
+    this.safeMesh.rotation.x = -Math.PI / 2;
+    this.safeMesh.visible = false;
+    scene.add(this.safeMesh);
   }
 
   // ------------------------------------------------------------------ models
@@ -450,6 +563,17 @@ export class Boss {
     this.elbowL.position.y = -0.55;
     this.armL.add(this.elbowL);
     M(new THREE.CylinderGeometry(0.08, 0.09, 0.5, 6), this.armorMat, this.elbowL, 0, -0.25, 0);
+    // Twin-Fang: a reverse-grip wakizashi in the off hand, drawn at the phase-2 break
+    const fang = new THREE.Group();
+    fang.position.y = -0.55;
+    this.elbowL.add(fang);
+    M(new THREE.CylinderGeometry(0.035, 0.035, 0.4, 6), darkMat, fang, 0, 0.05, 0);
+    M(new THREE.CylinderGeometry(0.1, 0.1, 0.03, 8), goldMat, fang, 0, -0.14, 0);
+    M(new THREE.BoxGeometry(0.03, 1.3, 0.1), bladeMat, fang, 0, 0.75, 0.02);
+    M(new THREE.BoxGeometry(0.018, 1.3, 0.018), this.edgeMat, fang, 0, 0.75, 0.07);
+    fang.rotation.x = 0.25;
+    fang.visible = false;
+    this.bladeL = fang;
     return core;
   }
 
@@ -459,7 +583,15 @@ export class Boss {
     return this.state !== 'hidden' && this.state !== 'dead';
   }
   get targetable(): boolean {
-    return this.active && this.state !== 'intro' && this.state !== 'dying' && this.state !== 'phasebreak';
+    return this.active && this.state !== 'intro' && this.state !== 'dying' && this.state !== 'phasebreak' && this.state !== 'resurrect';
+  }
+  /** Deathblow pips shown on the HUD (the hidden one appears only once revealed). */
+  get pipCount(): number {
+    return this.def.phases + (this.phase > this.def.phases ? 1 : 0);
+  }
+  /** True once the secret Apotheosis phase has been revealed. */
+  get apotheosis(): boolean {
+    return this.phase > this.def.phases;
   }
   get staggered(): boolean {
     return this.state === 'stagger';
@@ -476,7 +608,7 @@ export class Boss {
   /** Deathblow pips still standing. */
   get pipsLeft(): number {
     if (this.defeated) return 0;
-    return this.def.phases - (this.phase - 1);
+    return this.pipCount - (this.phase - 1);
   }
 
   reset(): void {
@@ -498,6 +630,18 @@ export class Boss {
     this.kunaiLeft = 0;
     this.auraT = 0;
     this.auraMat.opacity = 0.55;
+    this.moveCd.clear();
+    this.lastMove = '';
+    this.novaDone = false;
+    this.hopT = 0;
+    this.y = 0;
+    for (const h of this.hazards) {
+      h.active = false;
+      h.mesh.visible = false;
+    }
+    this.safeMesh.visible = false;
+    if (this.bladeL) this.bladeL.visible = false;
+    this.group.scale.setScalar(this.def.key === 'colossus' ? 1.05 : 1);
   }
 
   spawn(x: number, z: number): void {
@@ -530,6 +674,21 @@ export class Boss {
     if (arc < Math.PI * 2 - 1e-3 && ang > arc / 2 + Math.atan2(R, dist)) return 0;
     this.lastSlash = ev.id;
     this.flash = 1;
+
+    // Kasumi counter stance: striking into it triggers an instant counter-cut (deflect it on reflex!)
+    if (this.state === 'counter' && !ev.trueDamage) {
+      this.fx.spray(this.pos.x, this.def.centerY, this.pos.z, -dx, -dz, 16, 0xffffff, 14);
+      host.floatText(this.pos.x, this.def.topY + 0.3, this.pos.z, 'COUNTERED!', '#ffffff', 22);
+      host.impact(0.05);
+      this.audio.clang();
+      this.comboLen = 1;
+      this.comboLeft = 0;
+      this.comboIdx = 0;
+      this.blinkSlash = false;
+      this.state = 'combo_windup';
+      this.timer = 0.2;
+      return 1;
+    }
 
     if (ev.trueDamage) {
       this.fx.burst(this.pos.x, this.def.centerY, this.pos.z, 30, 0xffffff, 12, 0.6, 0.14, 0.5, 1.4);
@@ -651,6 +810,8 @@ export class Boss {
     this.y = 0;
     this.buried = this.blinkSlash = false;
     this.sweepRing.visible = false;
+    this.safeMesh.visible = false;
+    this.sweepLeft = 0;
     this.fx.burst(this.pos.x, this.def.centerY, this.pos.z, 30, 0xff2040, 10, 0.7, 0.16, 0.5, 1.6);
     host.floatText(this.pos.x, this.def.topY + 0.4, this.pos.z, 'POSTURE BROKEN — DEATHBLOW!', '#ff4060', 20);
     host.shake(0.5);
@@ -661,7 +822,7 @@ export class Boss {
   }
 
   /** Lysis Deathblow: consumes one phase pip. */
-  deathblow(host: CombatHost, swarm: SwarmManager): 'phase' | 'dead' {
+  deathblow(host: CombatHost, swarm: SwarmManager): 'phase' | 'hidden' | 'dead' {
     const c = this.def.key === 'colossus' ? 0xff2040 : 0xffb347;
     this.fx.burst(this.pos.x, this.def.centerY, this.pos.z, 90, c, 18, 1.0, 0.22, 0.5, 1.8);
     this.fx.spray(this.pos.x, this.def.centerY, this.pos.z, 1, 0, 30, 0xffd34d, 16);
@@ -684,11 +845,38 @@ export class Boss {
       swarm.applyRadial(this.pos.x, this.pos.z, 10, 40, 60, host, 16);
       host.knockPlayer(this.pos.x, this.pos.z, 16);
       host.shake(1.0);
+      if (this.bladeL && this.phase === 2) this.bladeL.visible = true; // Twin-Fang draws
       return 'phase';
+    }
+    if (this.def.hiddenPhase && this.phase === this.def.phases) {
+      // the "death" is a lie: the Colossus collapses, then rises as its Apotheosis
+      this.phase++;
+      this.platesBrokenPhase = 0;
+      this.state = 'resurrect';
+      this.timer = RESURRECT_TIME;
+      this.hp = this.maxHp * 0.85;
+      this.posture = 0;
+      this.resist = -1;
+      this.moveCd.clear();
+      this.novaDone = false;
+      this.resolved = false;
+      for (const h of this.hazards) {
+        h.active = false;
+        h.mesh.visible = false;
+      }
+      this.audio.resurrect();
+      swarm.applyRadial(this.pos.x, this.pos.z, 14, 200, 200, host, 22);
+      host.knockPlayer(this.pos.x, this.pos.z, 14);
+      return 'hidden';
     }
     this.state = 'dying';
     this.timer = this.def.key === 'colossus' ? 2.4 : 1.4;
     this.hp = 0;
+    this.safeMesh.visible = false;
+    for (const h of this.hazards) {
+      h.active = false;
+      h.mesh.visible = false;
+    }
     return 'dead';
   }
 
@@ -702,7 +890,15 @@ export class Boss {
     this.lastDt = dt;
     this.flash = Math.max(0, this.flash - dt * 5);
     this.postureIdle += dt;
-    const f = this.phase === 2 ? 1.25 : 1;
+    const f = this.phase >= 3 ? 1.4 : this.phase === 2 ? 1.25 : 1;
+    for (const [k, v] of this.moveCd) this.moveCd.set(k, v - dt);
+    if (this.pendingStep) {
+      // Colossus footfalls: the ground answers every step
+      this.pendingStep = false;
+      host.shake(0.07);
+      this.fx.ring(this.pos.x, this.pos.z, 0x553038, 2.6, 0.3);
+    }
+    this.updateHazards(dt, player, host);
     const dx = player.pos.x - this.pos.x;
     const dz = player.pos.z - this.pos.z;
     const dist = Math.hypot(dx, dz) || 1e-3;
@@ -716,10 +912,11 @@ export class Boss {
     // AMR: Phase 2 Colossus wears a Chromatic AMR Shield that re-tunes every 15 s to the stance
     // you are holding right now, forcing a mid-combo stance swap to keep posture pressure up;
     // otherwise the boss adapts to the over-used stance after a short delay.
-    if (def.key === 'colossus' && this.phase === 2 && this.targetable) {
+    // Apotheosis: the shield becomes a Mirror — it re-tunes to your stance every 8 s instead of 15.
+    if (def.key === 'colossus' && this.phase >= 2 && this.targetable) {
       this.auraT -= dt;
       if (this.auraT <= 0) {
-        this.auraT = CHROMA_PERIOD;
+        this.auraT = this.phase >= 3 ? 8 : CHROMA_PERIOD;
         const next = this.resist !== weapons.stance ? weapons.stance : (this.resist + 1) % 3;
         this.setResist(next, host, true);
       }
@@ -755,38 +952,133 @@ export class Boss {
       case 'idle': {
         this.cd -= dt;
         this.summonCd -= dt;
-        const want = dist > R + 2.0 ? 1 : dist < R + 0.8 ? -0.6 : 0;
-        const speed = def.speed * f;
-        tvx = (ux * want + -uz * 0.3) * speed;
-        tvz = (uz * want + ux * 0.3) * speed;
-        // Phase 2 only: once the last pack is cleared, call a fresh small tactical pack (8)
-        if (def.hasSummon && this.phase === 2 && this.summonCd <= 0 && swarm.alive === 0) {
+        // ---- footwork: hold a fighting distance band and circle-strafe, flipping direction
+        // at random beats (sometimes stopping dead), so the boss reads as a living duelist
+        this.strafeT -= dt;
+        if (this.strafeT <= 0) {
+          this.strafeT = 1.1 + Math.random() * 2.0;
+          this.strafeDir = Math.random() < 0.5 ? -1 : 1;
+          this.strafeAmp = Math.random() < 0.2 ? 0 : 0.35 + Math.random() * 0.6;
+        }
+        const lo = R + (def.key === 'vanguard' ? 1.4 : 1.2);
+        const hi = R + (def.key === 'vanguard' ? 3.6 : 3.0);
+        const want = dist > hi ? 1 : dist < lo ? -0.75 : 0;
+        let speed = def.speed * f;
+        // the Vanguard closes big gaps with a low sprint
+        if (def.key === 'vanguard' && dist > R + 8) speed *= 2.1;
+        tvx = (ux * want + -uz * this.strafeDir * this.strafeAmp) * speed;
+        tvz = (uz * want + ux * this.strafeDir * this.strafeAmp) * speed;
+        // Apotheosis hover: drifts rather than walks
+        if (this.phase >= 3) this.y += (0.7 + Math.sin(this.time * 1.7) * 0.25 - this.y) * Math.min(1, dt * 3);
+        // desperation: the Apotheosis Nova fires once below 45% HP, ahead of everything else
+        if (this.phase >= 3 && !this.novaDone && this.hp < this.maxHp * 0.45 && this.cd <= 0) {
+          this.startNova(player, host);
+        } else if (def.hasSummon && this.phase === 2 && this.summonCd <= 0 && swarm.alive === 0) {
+          // Phase 2 only: once the last pack is cleared, call a fresh small tactical pack (8)
           this.beginSummon(8);
         } else if (this.cd <= 0 && !player.dead) {
-          const r = Math.random();
-          const close = dist < R + 4.3;
-          const leap = def.hasLeap && this.phase === 2;
-          if (def.hasBlink) {
-            // Vanguard: assassin kit
-            if (close) {
-              if (r < 0.42) this.startCombo();
-              else if (r < 0.68) this.startBlink(host);
-              else this.startPerilous('thrust_windup', host);
-            } else if (r < 0.38) this.startKunai(host);
-            else if (r < 0.72) this.startBlink(host);
-            else this.startPerilous('thrust_windup', host);
-          } else if (close) {
-            if (r < (leap ? 0.48 : 0.58)) this.startCombo();
-            else if (leap && r < 0.68) this.startLeap(player, host);
-            else if (def.hasSweep && r < 0.84) this.startPerilous('sweep_windup', host);
-            else this.startPerilous('thrust_windup', host);
-          } else if (leap && r < 0.5) {
-            this.startLeap(player, host);
-          } else if (r < 0.55) {
-            this.startPerilous('thrust_windup', host);
-          } else {
-            this.cd = 0.4;
+          this.chooseMove(dist, player, host);
+        }
+        break;
+      }
+      case 'plates': {
+        // Plate Barrage: the orbiting shield plates are hurled one by one — deflect them home
+        tvx = tvz = 0;
+        if (this.timer <= 0) {
+          const i = this.firePlate(player, swarm);
+          this.platesLeft--;
+          if (i >= 0) this.audio.kunai();
+          // the last plate is held a beat longer: don't mash the deflect
+          if (this.platesLeft > 0) this.timer = this.platesLeft === 1 ? 0.62 : 0.3;
+          else this.toRecover(0.7);
+        }
+        break;
+      }
+      case 'grab_windup': {
+        tvx = -ux * 0.5;
+        tvz = -uz * 0.5;
+        this.ldx = ux;
+        this.ldz = uz;
+        if (this.timer <= 0) {
+          this.state = 'grab';
+          this.timer = 0.32;
+          this.resolved = false;
+        }
+        break;
+      }
+      case 'grab': {
+        direct = true;
+        faceTarget = false;
+        tvx = this.ldx * 15;
+        tvz = this.ldz * 15;
+        if (!this.resolved && dist < R + 1.3) {
+          this.resolved = true;
+          const o = host.incoming('sweep', this.pos.x, this.pos.z, 34, 40);
+          if (o === 'hit') {
+            this.audio.grab();
+            host.knockPlayer(this.pos.x, this.pos.z, 22);
+            host.shake(0.9);
+            host.impact(0.06);
+            host.floatText(player.pos.x, 2.8, player.pos.z, 'CRUSHED', '#ff4060', 22);
           }
+        }
+        if (this.state === 'grab' && this.timer <= 0) this.toRecover(1.0);
+        break;
+      }
+      case 'cast': {
+        // sword driven into the floor: fissures / spore rain erupt from the ground
+        tvx = tvz = 0;
+        if (this.timer <= 0) this.toRecover(this.castKind === 'fissure' ? 0.9 : 1.1);
+        break;
+      }
+      case 'counter': {
+        // Kasumi counter stance: sheathed, perfectly still; if you don't take the bait it lunges
+        tvx = tvz = 0;
+        if (this.timer <= 0) this.startPerilous('thrust_windup', host, 0.42, '☣ IAI THRUST — MIKIRI!');
+        break;
+      }
+      case 'nova': {
+        // Apotheosis Nova: rises and charges; only the cyan sanctuary (or perfect dash i-frames) saves you
+        tvx = tvz = 0;
+        faceTarget = false;
+        const k = 1 - Math.max(0, this.timer) / NOVA_TIME;
+        this.y = 0.7 + k * 3.2;
+        if (Math.random() < dt * 14) {
+          const a = Math.random() * Math.PI * 2;
+          this.fx.burst(this.pos.x + Math.cos(a) * 9 * (1 - k), 1 + Math.random() * 4, this.pos.z + Math.sin(a) * 9 * (1 - k), 3, 0xd080ff, 2, 0.5, 0.14, 0.5, 2, -6);
+        }
+        if (this.timer <= 0) this.detonateNova(player, host);
+        break;
+      }
+      case 'resurrect': {
+        // collapse (dying pose) → silence → rises as the Apotheosis
+        tvx = tvz = 0;
+        faceTarget = false;
+        const e = RESURRECT_TIME - Math.max(0, this.timer);
+        if (e < 1.4) {
+          this.y = Math.max(-0.6, -e * 0.5);
+        } else {
+          if (!this.resolved) {
+            this.resolved = true;
+            host.impact(0.12);
+            host.shake(1.2);
+            this.fx.wall(this.pos.x, this.pos.z, 0xd080ff, 16, 1.0, 2.4);
+            this.fx.burst(this.pos.x, 2, this.pos.z, 80, 0xd080ff, 16, 1.0, 0.2, 0.6, 2);
+            for (let i = 0; i < this.plates.length; i++) {
+              this.plateGone[i] = false;
+              this.plateFly[i] = 0;
+              this.plates[i].visible = true;
+            }
+          }
+          const k = Math.min(1, (e - 1.4) / (RESURRECT_TIME - 1.4));
+          this.y = -0.6 + k * 1.3;
+          if (Math.random() < dt * 20) this.fx.burst(this.pos.x, 0.3, this.pos.z, 4, 0xd080ff, 5, 0.6, 0.12, 0.95, 2, -8);
+        }
+        if (this.timer <= 0) {
+          this.state = 'idle';
+          this.cd = 0.8;
+          this.auraT = 0;
+          this.resolved = false;
         }
         break;
       }
@@ -917,7 +1209,15 @@ export class Boss {
             this.comboIdx++;
             this.state = 'combo_windup';
             this.timer = this.windups()[Math.min(this.comboLen - 1, this.comboIdx)];
+            if (this.comboVariant === 'hold' && this.comboLeft === 0) this.timer += 0.45; // the long, cruel pause
             this.audio.windup();
+          } else if (this.comboVariant === 'sweepEnd') {
+            // the string flows straight into a perilous low sweep: deflect, deflect… JUMP
+            this.comboVariant = 'std';
+            this.startPerilous('sweep_windup', host, 0.5, '☣ FOLLOW-UP SWEEP — JUMP!');
+          } else if (this.comboVariant === 'thrustEnd') {
+            this.comboVariant = 'std';
+            this.startPerilous('thrust_windup', host, 0.55, '☣ FOLLOW-UP THRUST — MIKIRI!');
           } else {
             this.toRecover(0.6);
           }
@@ -925,8 +1225,21 @@ export class Boss {
         break;
       }
       case 'recover': {
-        tvx = this.vx * 0.5;
-        tvz = this.vz * 0.5;
+        if (this.hopT > 0) {
+          // backstep hop out of punishment range (Vanguard leaps, Colossus shoves back)
+          this.hopT -= dt;
+          direct = true;
+          tvx = -ux * this.hopSpeed;
+          tvz = -uz * this.hopSpeed;
+          if (def.key === 'vanguard') this.y = Math.max(0, Math.sin((1 - Math.max(0, this.hopT) / 0.3) * Math.PI) * 0.9);
+          if (this.hopT <= 0 && def.key === 'vanguard') {
+            this.y = 0;
+            this.fx.ring(this.pos.x, this.pos.z, 0xffb347, 1.6, 0.25);
+          }
+        } else {
+          tvx = this.vx * 0.5;
+          tvz = this.vz * 0.5;
+        }
         if (this.timer <= 0) this.state = 'idle';
         break;
       }
@@ -978,8 +1291,18 @@ export class Boss {
           host.incoming('sweep', this.pos.x, this.pos.z, 24, 30);
         }
         if (this.timer <= 0) {
-          this.sweepRing.visible = false;
-          this.toRecover(0.7);
+          if (this.sweepLeft > 0) {
+            // Blade Ring: the next wave comes on an off-beat — jump… and jump again
+            this.sweepLeft--;
+            this.state = 'sweep_windup';
+            this.timer = this.sweepLeft === 0 ? 0.62 : 0.34;
+            this.perilDur = this.timer;
+            this.sweepR = 0;
+            this.audio.perilous();
+          } else {
+            this.sweepRing.visible = false;
+            this.toRecover(0.7);
+          }
         }
         break;
       }
@@ -1097,7 +1420,7 @@ export class Boss {
       this.fx.burst(this.pos.x, this.def.centerY, this.pos.z, chroma ? 40 : 24, STANCE_COLORS[next], 8, 0.6, 0.12, 0.5, 1.4);
       if (chroma) {
         this.fx.ring(this.pos.x, this.pos.z, STANCE_COLORS[next], 7, 0.6);
-        host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, `CHROMATIC SHIELD: ${STANCES[next].short} — SWAP STANCE!`, '#ffffff', 18);
+        host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, `${this.phase >= 3 ? 'MIRROR' : 'CHROMATIC'} SHIELD: ${STANCES[next].short} — SWAP STANCE!`, '#ffffff', 18);
         this.audio.chroma();
       } else {
         host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, `MUTATED: ${STANCES[next].short} RESIST`, '#ffffff', 16);
@@ -1107,13 +1430,13 @@ export class Boss {
   }
 
   /** Lightning Step: a brief crouch with a blade glint before the blink. */
-  private startBlink(host: CombatHost): void {
+  private startBlink(host: CombatHost, label = 'LIGHTNING STEP'): void {
     this.state = 'blink_windup';
     this.timer = 0.36;
     this.audio.glint();
     this.wristR.getWorldPosition(this.cueP);
     this.fx.star(this.cueP.x, this.cueP.y, this.cueP.z, 0xfff0c0);
-    host.floatText(this.pos.x, this.def.topY + 0.4, this.pos.z, 'LIGHTNING STEP', '#ffe7a3', 15);
+    host.floatText(this.pos.x, this.def.topY + 0.4, this.pos.z, this.blinkHits > 1 ? `${label} ×${this.blinkHits}` : label, '#ffe7a3', 15);
   }
 
   /** Vanish and reappear behind or beside the player, then a single crisp deflectable slash. */
@@ -1142,13 +1465,15 @@ export class Boss {
     this.fx.burst(nx, this.def.centerY, nz, 26, 0xfff0c0, 10, 0.4, 0.1, 0.5, 1.5);
     this.fx.ring(nx, nz, 0xffd890, 3, 0.25);
     host.shake(0.2);
-    // one heavy deflectable slash with a crisp gold telegraph
-    this.comboLen = 1;
-    this.comboLeft = 0;
+    // deflectable slash(es) with a crisp gold telegraph (Twin-Fang / Phantom Step: two in a row)
+    this.comboLen = Math.max(1, this.blinkHits);
+    this.comboLeft = this.comboLen - 1;
     this.comboIdx = 0;
+    this.comboVariant = 'std';
     this.blinkSlash = true;
     this.state = 'combo_windup';
     this.timer = 0.44;
+    this.blinkHits = 1;
     this.audio.windup();
   }
 
@@ -1182,11 +1507,13 @@ export class Boss {
   }
 
   private windups(): readonly number[] {
+    if (this.phase >= 3) return this.def.combo3 ?? this.def.combo2;
     return this.phase === 2 ? this.def.combo2 : this.def.combo1;
   }
 
-  private startCombo(): void {
+  private startCombo(variant: 'std' | 'sweepEnd' | 'thrustEnd' | 'hold' = 'std'): void {
     const w = this.windups();
+    this.comboVariant = variant;
     this.comboLen = w.length;
     this.comboLeft = w.length - 1;
     this.comboIdx = 0;
@@ -1194,6 +1521,315 @@ export class Boss {
     this.state = 'combo_windup';
     this.timer = w[0];
     this.audio.windup();
+  }
+
+  /**
+   * Per-boss, per-phase move tables. Weighted random pick among moves that fit the current range,
+   * skipping any still on cooldown, and heavily discounting a repeat of the last move — so no single
+   * move (looking at you, Leaping Slam) can be spammed, and every fight has a different texture.
+   */
+  private moves(): MoveSpec[] {
+    if (this.def.key === 'vanguard') {
+      const p2 = this.phase >= 2;
+      return [
+        { id: 'combo', w: p2 ? 3.2 : 3, range: 'close', cd: 0 },
+        { id: 'comboThrust', w: p2 ? 1.2 : 0.6, range: 'close', cd: 4 },
+        { id: 'blink', w: p2 ? 2.6 : 2.2, range: 'any', cd: p2 ? 2.5 : 3.5 },
+        { id: 'thrust', w: 1.4, range: 'any', cd: 3 },
+        { id: 'kunai', w: p2 ? 1.6 : 2.2, range: 'far', cd: 4 },
+        { id: 'counter', w: p2 ? 1.6 : 1.0, range: 'close', cd: p2 ? 6 : 9 },
+      ];
+    }
+    if (this.phase >= 3) {
+      return [
+        { id: 'combo', w: 2.6, range: 'close', cd: 0 },
+        { id: 'phantom', w: 2.4, range: 'any', cd: 3.5 },
+        { id: 'bladeRing', w: 1.6, range: 'close', cd: 7 },
+        { id: 'fissure', w: 1.5, range: 'any', cd: 6 },
+        { id: 'rain', w: 1.2, range: 'any', cd: 8 },
+        { id: 'grab', w: 1.0, range: 'close', cd: 7 },
+        { id: 'leap', w: 0.8, range: 'far', cd: 10 },
+        { id: 'thrust', w: 1.0, range: 'any', cd: 4 },
+      ];
+    }
+    if (this.phase === 2) {
+      return [
+        { id: 'combo', w: 3, range: 'close', cd: 0 },
+        { id: 'comboSweep', w: 1.4, range: 'close', cd: 5 },
+        { id: 'leap', w: 1.3, range: 'any', cd: 9 },
+        { id: 'fissure', w: 1.8, range: 'any', cd: 6 },
+        { id: 'rain', w: 1.3, range: 'any', cd: 9 },
+        { id: 'plates', w: 1.0, range: 'any', cd: 10 },
+        { id: 'grab', w: 1.0, range: 'close', cd: 8 },
+        { id: 'thrust', w: 1.1, range: 'any', cd: 4 },
+      ];
+    }
+    // Phase 1: no longer one predictable string — four combo shapes + plate barrage + grab
+    return [
+      { id: 'combo', w: 2.2, range: 'close', cd: 0 },
+      { id: 'comboHold', w: 1.3, range: 'close', cd: 4 },
+      { id: 'comboSweep', w: 1.4, range: 'close', cd: 5 },
+      { id: 'comboThrust', w: 1.1, range: 'close', cd: 5 },
+      { id: 'sweep', w: 1.0, range: 'close', cd: 5 },
+      { id: 'grab', w: 1.2, range: 'close', cd: 8 },
+      { id: 'plates', w: 1.6, range: 'any', cd: 9 },
+      { id: 'thrust', w: 1.4, range: 'any', cd: 4 },
+    ];
+  }
+
+  private chooseMove(dist: number, player: Player, host: CombatHost): void {
+    const close = dist < this.def.radius + 4.3;
+    let total = 0;
+    const pool: [MoveSpec, number][] = [];
+    for (const m of this.moves()) {
+      if (m.range === 'close' && !close) continue;
+      if (m.range === 'far' && close) continue;
+      if ((this.moveCd.get(m.id) ?? 0) > 0) continue;
+      if (m.id === 'plates' && this.plateGone.every((g) => g)) continue;
+      const w = m.w * (m.id === this.lastMove ? 0.2 : 1);
+      total += w;
+      pool.push([m, w]);
+    }
+    if (!pool.length) {
+      this.cd = 0.3; // nothing fits from here: keep closing in
+      return;
+    }
+    let r = Math.random() * total;
+    let pick = pool[0][0];
+    for (const [m, w] of pool) {
+      r -= w;
+      if (r <= 0) {
+        pick = m;
+        break;
+      }
+    }
+    this.lastMove = pick.id;
+    this.moveCd.set(pick.id, pick.cd);
+    switch (pick.id) {
+      case 'combo':
+        this.startCombo();
+        break;
+      case 'comboHold':
+        this.startCombo('hold');
+        break;
+      case 'comboSweep':
+        this.startCombo('sweepEnd');
+        break;
+      case 'comboThrust':
+        this.startCombo('thrustEnd');
+        break;
+      case 'thrust':
+        this.startPerilous('thrust_windup', host);
+        break;
+      case 'sweep':
+        this.startPerilous('sweep_windup', host);
+        break;
+      case 'leap':
+        this.startLeap(player, host);
+        break;
+      case 'blink':
+        this.blinkHits = this.phase >= 2 ? 2 : 1;
+        this.startBlink(host);
+        break;
+      case 'phantom':
+        this.blinkHits = 2;
+        this.startBlink(host, 'PHANTOM STEP');
+        break;
+      case 'kunai':
+        this.startKunai(host);
+        break;
+      case 'plates':
+        this.state = 'plates';
+        this.platesLeft = 4;
+        this.timer = 0.55;
+        this.audio.glint();
+        host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, 'PLATE BARRAGE — DEFLECT THEM BACK!', '#ffd34d', 17);
+        break;
+      case 'grab':
+        this.state = 'grab_windup';
+        this.timer = 0.65;
+        this.audio.perilous();
+        host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, '☣ CRUSHING GRAB — JUMP OR DASH!', '#ff2a4a', 18);
+        break;
+      case 'fissure':
+        this.castFissure(player, host);
+        break;
+      case 'rain':
+        this.castRain(player, host);
+        break;
+      case 'counter':
+        this.state = 'counter';
+        this.timer = 1.25;
+        this.audio.counterStance();
+        host.floatText(this.pos.x, this.def.topY + 0.4, this.pos.z, 'KASUMI COUNTER STANCE — HOLD YOUR BLADE', '#ffffff', 16);
+        break;
+      case 'bladeRing':
+        this.sweepLeft = 1;
+        this.startPerilous('sweep_windup', host, 0.6, '☣ BLADE RING — JUMP, THEN JUMP AGAIN!');
+        break;
+      case 'nova':
+        break;
+    }
+  }
+
+  /** Plate Barrage: hurl the next intact orbiting plate at the player (as a deflectable bolt). */
+  private firePlate(player: Player, swarm: SwarmManager): number {
+    const i = this.plateGone.indexOf(false);
+    if (i >= 0) this.plates[i].getWorldPosition(this.tmpV);
+    else this.tmpV.set(this.pos.x, this.def.centerY, this.pos.z);
+    this.fx.burst(this.tmpV.x, this.tmpV.y, this.tmpV.z, 10, 0xffb070, 6, 0.4, 0.12, 0.5, 1.6);
+    const lead = 0.22;
+    swarm.fireBossKunai(this.tmpV.x, this.tmpV.z, player.pos.x + player.vel.x * lead, player.pos.z + player.vel.z * lead, 15.5);
+    return i;
+  }
+
+  // ------------------------------------------------------------------ ground hazards
+
+  private spawnHazard(kind: Hazard['kind'], x: number, z: number, delay: number, r: number, dx = 0, dz = 1, len = 1): void {
+    const h = this.hazards.find((q) => q.kind === kind && !q.active);
+    if (!h) return;
+    h.active = true;
+    h.boomed = false;
+    h.x = x;
+    h.z = z;
+    h.r = r;
+    h.dx = dx;
+    h.dz = dz;
+    h.len = len;
+    h.t = 0;
+    h.delay = delay;
+    h.mesh.visible = true;
+    h.mesh.position.set(x, 0.07, z);
+    if (kind === 'line') {
+      h.mesh.rotation.set(0, Math.atan2(dx, dz), 0);
+      h.mesh.scale.set(r * 2, 1, len);
+    } else {
+      h.mesh.rotation.set(0, 0, 0);
+      h.mesh.scale.setScalar(r);
+    }
+  }
+
+  /** Telegraph (pulsing, brightening) → erupt (FX + hit check) → fade. */
+  private updateHazards(dt: number, player: Player, host: CombatHost): void {
+    for (const h of this.hazards) {
+      if (!h.active) continue;
+      h.t += dt;
+      if (!h.boomed) {
+        const k = Math.min(1, h.t / h.delay);
+        h.mat.opacity = 0.12 + 0.4 * k + 0.15 * Math.sin(h.t * (14 + k * 26));
+        h.mat.color.setRGB(1.4, 0.05 + k * 0.25, 0.12);
+        if (h.kind === 'circle') h.mesh.scale.setScalar(h.r * (0.35 + 0.65 * k));
+        if (h.t >= h.delay) {
+          h.boomed = true;
+          h.t = 0;
+          this.audio.hazardBoom();
+          let hit = false;
+          const px = player.pos.x;
+          const pz = player.pos.z;
+          if (h.kind === 'circle') {
+            this.fx.pillar(h.x, h.z, 0xff3050, 0.5);
+            this.fx.burst(h.x, 0.4, h.z, 14, 0xff6070, 9, 0.5, 0.14, 0.9, 1.6);
+            hit = Math.hypot(px - h.x, pz - h.z) < h.r + 0.35;
+          } else {
+            // spikes erupt along the fissure
+            for (let s = 1; s <= 6; s++) {
+              const d = (s / 6) * h.len;
+              this.fx.burst(h.x + h.dx * d, 0.3, h.z + h.dz * d, 5, 0xff3050, 7, 0.45, 0.14, 0.95, 1.6);
+            }
+            const rx = px - h.x;
+            const rz = pz - h.z;
+            const along = rx * h.dx + rz * h.dz;
+            const perp = Math.abs(rx * h.dz - rz * h.dx);
+            hit = along > -0.5 && along < h.len + 0.5 && perp < h.r + 0.35;
+          }
+          host.shake(0.18);
+          if (hit) host.incoming('sweep', h.x, h.z, 18, 24);
+        }
+      } else {
+        h.mat.opacity = Math.max(0, 0.9 * (1 - h.t / 0.3));
+        h.mat.color.setRGB(2, 0.6, 0.4);
+        if (h.t >= 0.3) {
+          h.active = false;
+          h.mesh.visible = false;
+        }
+      }
+    }
+  }
+
+  /** Crimson Fissures: three cracks race out along the floor toward (and either side of) the player. */
+  private castFissure(player: Player, host: CombatHost): void {
+    this.state = 'cast';
+    this.castKind = 'fissure';
+    this.timer = 0.55;
+    const base = Math.atan2(player.pos.x - this.pos.x, player.pos.z - this.pos.z);
+    const offs = this.phase >= 3 ? [-0.55, -0.18, 0.18, 0.55] : [-0.42, 0, 0.42];
+    offs.forEach((o, i) => {
+      const a = base + o;
+      this.spawnHazard('line', this.pos.x + Math.sin(a) * this.def.radius, this.pos.z + Math.cos(a) * this.def.radius, 0.75 + i * 0.12, 0.8, Math.sin(a), Math.cos(a), 24);
+    });
+    this.audio.hazardWarn();
+    this.audio.slam();
+    host.shake(0.4);
+    host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, 'CRIMSON FISSURES — SIDESTEP!', '#ff6070', 17);
+  }
+
+  /** Spore Rain: crimson discs mark the floor (one right on you, the rest around), then erupt. */
+  private castRain(player: Player, host: CombatHost): void {
+    this.state = 'cast';
+    this.castKind = 'rain';
+    this.timer = 0.6;
+    const n = this.phase >= 3 ? 6 : 5;
+    this.spawnHazard('circle', player.pos.x + player.vel.x * 0.4, player.pos.z + player.vel.z * 0.4, 1.0, 2.3);
+    for (let k = 1; k < n; k++) {
+      const a = Math.random() * Math.PI * 2;
+      const d = 3 + Math.random() * 6;
+      let x = player.pos.x + Math.cos(a) * d;
+      let z = player.pos.z + Math.sin(a) * d;
+      const rr = Math.hypot(x, z);
+      const lim = ARENA_RADIUS - 2.5;
+      if (rr > lim) {
+        x *= lim / rr;
+        z *= lim / rr;
+      }
+      this.spawnHazard('circle', x, z, 1.0 + k * 0.14, 2.1);
+    }
+    this.audio.hazardWarn();
+    host.floatText(this.pos.x, this.def.topY + 0.6, this.pos.z, 'SPORE RAIN — GET OUT OF THE RED!', '#ff6070', 17);
+  }
+
+  /** Apotheosis Nova: a cyan sanctuary appears somewhere in the arena; be inside it when the charge ends. */
+  private startNova(player: Player, host: CombatHost): void {
+    this.novaDone = true;
+    this.state = 'nova';
+    this.timer = NOVA_TIME;
+    // sanctuary across the arena from the player, so reaching it is a committed sprint
+    const a = Math.atan2(player.pos.z, player.pos.x) + Math.PI + (Math.random() - 0.5) * 1.4;
+    const d = 9 + Math.random() * 7;
+    this.safe.set(Math.cos(a) * d, Math.sin(a) * d);
+    this.safeMesh.position.set(this.safe.x, 0.09, this.safe.y);
+    this.safeMesh.scale.setScalar(SAFE_R);
+    this.safeMesh.visible = true;
+    this.audio.resurrect();
+    host.floatText(this.pos.x, this.def.topY + 1.6, this.pos.z, '☣ APOTHEOSIS NOVA — REACH THE CYAN SANCTUARY!', '#e0b0ff', 20);
+    host.shake(0.5);
+  }
+
+  private detonateNova(player: Player, host: CombatHost): void {
+    this.safeMesh.visible = false;
+    this.fx.wall(this.pos.x, this.pos.z, 0xd080ff, 30, 0.9, 3);
+    this.fx.wall(this.pos.x, this.pos.z, 0xffffff, 24, 0.6, 1.5);
+    this.fx.burst(this.pos.x, 3, this.pos.z, 120, 0xd080ff, 22, 1.0, 0.22, 0.3, 2);
+    host.shake(1.4);
+    host.impact(0.14);
+    this.audio.severance();
+    const safe = Math.hypot(player.pos.x - this.safe.x, player.pos.z - this.safe.y) < SAFE_R;
+    if (safe) host.floatText(player.pos.x, 2.8, player.pos.z, 'SANCTUARY', '#7ff8ff', 22);
+    else host.incoming('nova', this.pos.x, this.pos.z, 45, 55);
+    // the Nova spends it: grounded, exhausted, wide open
+    this.y = 0;
+    this.toRecover(2.6);
+    this.hopT = 0;
+    host.floatText(this.pos.x, this.def.topY, this.pos.z, 'EXHAUSTED — STRIKE NOW!', '#7ff8ff', 20);
   }
 
   /**
@@ -1221,7 +1857,15 @@ export class Boss {
     this.buried = false;
     this.state = 'recover';
     this.timer = t;
-    this.cd = (this.phase === 2 ? 0.6 : this.def.key === 'vanguard' ? 0.7 : 1.0) + Math.random() * 0.8;
+    this.cd = (this.phase >= 3 ? 0.45 : this.phase === 2 ? 0.6 : this.def.key === 'vanguard' ? 0.65 : 0.75) + Math.random() * 0.7;
+    // short recoveries sometimes end in a backstep hop (never after being deflected, and never
+    // out of a long punish window like the buried greatsword or a Mikiri pin)
+    this.hopT = 0;
+    const hopChance = this.def.key === 'vanguard' ? 0.45 : 0.25;
+    if (t <= 0.75 && this.flash < 0.5 && Math.random() < hopChance) {
+      this.hopT = 0.3;
+      this.hopSpeed = this.def.key === 'vanguard' ? 14 : 7;
+    }
   }
 
   private react(o: Outcome, host: CombatHost, finalHit: boolean): void {
@@ -1259,6 +1903,13 @@ export class Boss {
     const walking = speed > 0.4 && (this.state === 'idle' || this.state === 'recover');
     this.stride += dt * (walking ? 1.3 + speed * 0.55 : 0);
     const s = Math.sin(this.stride);
+    // a footfall every half stride: the Colossus' weight lands (shake + dust handled in update)
+    const sg = s >= 0 ? 1 : -1;
+    if (walking && this.def.key === 'colossus' && this.phase < 3 && sg !== this.stepSign) {
+      this.pendingStep = true;
+      this.audio.bossStep(Math.min(1, speed / 3));
+    }
+    this.stepSign = sg;
 
     let hip = walking ? 0.96 + Math.abs(s) * 0.02 : 0.97 + Math.sin(t * 1.6) * 0.008; // knees softly bent
     let lean = 0.14;
@@ -1436,6 +2087,95 @@ export class Boss {
         thA = 0.5;
         kneeBase = 0.8;
         break;
+      case 'plates':
+        // conducting the barrage: off-hand thrown forward on every release
+        rate = 18;
+        lx = this.timer < 0.12 ? -1.6 : -2.6;
+        lz = this.timer < 0.12 ? 0 : -0.6;
+        lel = this.timer < 0.12 ? 0 : -0.9;
+        ax = -0.5;
+        ay = 0.8;
+        twist = this.timer < 0.12 ? -0.3 : 0.25;
+        break;
+      case 'grab_windup':
+        // arms flung wide, crouched to lunge
+        rate = 12;
+        hip = 0.82;
+        lean = 0.35;
+        ax = -1.3;
+        az = 1.3;
+        lx = -1.3;
+        lz = -1.3;
+        el = lel = -0.3;
+        thA = -0.3;
+        kneeBase = 0.7;
+        break;
+      case 'grab':
+        rate = 30;
+        hip = 0.86;
+        lean = 0.7;
+        ax = -1.55;
+        az = 0.35;
+        lx = -1.55;
+        lz = -0.35;
+        el = lel = -0.1;
+        thA = 0.7;
+        break;
+      case 'cast':
+        // greatsword driven into the floor
+        rate = 22;
+        hip = 0.74;
+        ax = -0.25;
+        el = -0.05;
+        wr = -0.15;
+        lean = 0.7;
+        lx = -0.6;
+        thA = 0.5;
+        kneeBase = 0.8;
+        break;
+      case 'counter':
+        // Kasumi: low, blade sheathed at the hip, utterly still
+        rate = 10;
+        hip = 0.74;
+        lean = 0.3;
+        ax = 0.1;
+        ay = -0.5;
+        el = -1.3;
+        wr = 0.4;
+        lx = -0.7;
+        lz = -0.3;
+        lel = -1.2;
+        twist = -0.35;
+        thA = -0.4;
+        kneeBase = 0.95;
+        break;
+      case 'nova':
+        rate = 6;
+        ax = -2.6;
+        az = 1.2;
+        lx = -2.6;
+        lz = -1.2;
+        el = lel = 0;
+        lean = -0.45;
+        break;
+      case 'resurrect':
+        if (RESURRECT_TIME - this.timer < 1.4) {
+          rate = 3;
+          hip = 0.42;
+          lean = 1.05;
+          ax = 0.4;
+          lx = 0.4;
+          thA = -1.3;
+          kneeBase = 1.1;
+        } else {
+          rate = 5;
+          ax = -2.8;
+          az = 1.0;
+          lx = -2.8;
+          lz = -1.0;
+          lean = -0.5;
+        }
+        break;
       case 'summon':
         rate = 10;
         ax = -2.9;
@@ -1530,19 +2270,36 @@ export class Boss {
     const def = this.def;
     this.group.position.set(this.pos.x, this.y, this.pos.z);
     this.group.rotation.y = this.yaw;
-    this.core.scale.setScalar(1 + Math.sin(t * (this.phase === 2 ? 5 : 3)) * 0.06);
-    this.core.rotation.y += dt * 0.8;
-    this.halo.rotation.y += dt * (this.phase === 2 ? 1.2 : 0.5);
+    const apo = this.phase >= 3;
+    this.core.scale.setScalar((apo ? 1.35 : 1) * (1 + Math.sin(t * (this.phase >= 2 ? 5 : 3)) * 0.06));
+    this.core.rotation.y += dt * (apo ? 3 : 0.8);
+    this.halo.rotation.y += dt * (apo ? 3 : this.phase === 2 ? 1.2 : 0.5);
+    this.halo.scale.setScalar(apo ? 1.9 + 0.1 * Math.sin(t * 2) : 1);
+    // Apotheosis: the core burns violet-white and the whole titan glows from within
+    this.coreMat.emissive.setHex(apo ? 0xe0a0ff : def.key === 'colossus' ? 0xff1e3c : 0xffa040);
+    this.light.color.setHex(apo ? 0xc080ff : def.key === 'colossus' ? 0xff2040 : 0xffa040);
+    if (this.bladeL) this.bladeL.visible = this.phase >= 2;
     this.animateRig(dt, t);
     this.shadow.position.set(this.pos.x, 0.025, this.pos.z);
     (this.shadow.material as THREE.MeshBasicMaterial).opacity = 0.55 * Math.max(0, 1 - Math.abs(this.y) / 8);
 
     // telegraph colour on the blade edge + core: gold glint = deflect, red = perilous
     const peril =
-      this.state === 'thrust_windup' || this.state === 'sweep_windup' || this.state === 'thrust' || this.state === 'leap_windup' || this.state === 'leap';
+      this.state === 'thrust_windup' ||
+      this.state === 'sweep_windup' ||
+      this.state === 'thrust' ||
+      this.state === 'leap_windup' ||
+      this.state === 'leap' ||
+      this.state === 'grab_windup' ||
+      this.state === 'grab' ||
+      this.state === 'nova';
     let edge = 1.2;
-    this.col.setHex(def.key === 'colossus' ? 0xff1a30 : 0xffb347);
-    if (this.state === 'combo_windup' || this.state === 'blink_windup' || (this.state === 'kunai' && this.timer < 0.2)) {
+    this.col.setHex(apo ? 0xc060ff : def.key === 'colossus' ? 0xff1a30 : 0xffb347);
+    if (this.state === 'counter') {
+      // Kasumi: a cold white line of light along the sheathed edge
+      this.col.setRGB(1, 1, 1);
+      edge = 2.2 + 0.8 * Math.sin(t * 6);
+    } else if (this.state === 'combo_windup' || this.state === 'blink_windup' || (this.state === 'kunai' && this.timer < 0.2) || (this.state === 'plates' && this.timer < 0.2)) {
       this.col.setRGB(1.0, 0.82, 0.4);
       edge = 1.6 + 0.6 * Math.sin(t * 30);
     } else if (peril) {
@@ -1557,9 +2314,12 @@ export class Boss {
     this.armorMat.emissive.setRGB(this.flash * 0.5, this.flash * 0.5, this.flash * 0.5);
 
     // plates orbit (shattered plates stay hidden)
-    const spin = t * (this.phase === 2 ? 1.6 : 0.9);
-    const pr = def.radius + 1.0 + (this.state === 'combo_windup' ? -0.3 : 0) + (this.state === 'stagger' ? 0.8 : 0);
-    this.plateRing.position.y = this.state === 'stagger' ? 2.4 : 3.6;
+    const spin = t * (apo ? 3.2 : this.phase === 2 ? 1.6 : 0.9);
+    let pr = def.radius + (apo ? 2.2 : 1.0) + (this.state === 'combo_windup' ? -0.3 : 0) + (this.state === 'stagger' ? 0.8 : 0);
+    // Blade Ring: in the Apotheosis the plates ARE the sweep — they fly out at shin height with the ring
+    const bladeSweep = apo && (this.state === 'sweep' || this.state === 'sweep_windup');
+    if (bladeSweep && this.state === 'sweep') pr = Math.max(pr, this.sweepR);
+    this.plateRing.position.y = bladeSweep ? 0.9 : this.state === 'stagger' ? 2.4 : 3.6;
     for (let i = 0; i < this.plates.length; i++) {
       const p = this.plates[i];
       if (this.plateGone[i]) {
@@ -1582,12 +2342,18 @@ export class Boss {
       p.position.set(Math.cos(a) * pr, Math.sin(t * 2 + i) * 0.5, Math.sin(a) * pr);
       p.rotation.set(0, -a + Math.PI / 2, Math.sin(t + i) * 0.2);
     }
-    this.plateMat.emissive.setHex(this.resist >= 0 ? STANCE_COLORS[this.resist] : 0x000000);
-    this.plateMat.emissiveIntensity = this.phase === 2 ? 0.6 : 0.35;
+    this.plateMat.emissive.setHex(this.resist >= 0 ? STANCE_COLORS[this.resist] : apo ? 0x8040c0 : 0x000000);
+    this.plateMat.emissiveIntensity = apo ? 0.9 : this.phase === 2 ? 0.6 : 0.35;
+
+    // Nova sanctuary: a breathing cyan ring
+    if (this.safeMesh.visible) {
+      this.safeMat.opacity = 0.55 + 0.35 * Math.sin(t * 8);
+      this.safeMesh.rotation.z += dt * 1.5;
+    }
 
     this.aura.visible = this.resist >= 0;
     if (this.resist >= 0) {
-      const chroma = def.key === 'colossus' && this.phase === 2;
+      const chroma = def.key === 'colossus' && this.phase >= 2;
       this.auraMat.color.setHex(STANCE_COLORS[this.resist]).multiplyScalar(0.7);
       this.aura.rotation.y = -t * (chroma ? 1.2 : 0.6);
       // Chromatic Shield: last 2 s before re-tuning it flickers through all three stance colours
@@ -1598,7 +2364,7 @@ export class Boss {
         this.auraMat.opacity = 0.55;
       }
     }
-    this.light.intensity = peril ? 26 : 10;
+    this.light.intensity = peril ? 26 : apo ? 18 : 10;
 
     this.reticle.visible = this.state === 'stagger';
     if (this.reticle.visible) {
@@ -1607,7 +2373,7 @@ export class Boss {
       this.reticle.scale.setScalar((this.deathblowCandidate ? 1.5 : 1.15) * (def.radius * 0.6 + 0.4) * (1 + 0.1 * Math.sin(t * 10)));
     }
 
-    const showGlyph = this.state === 'thrust_windup' || this.state === 'sweep_windup' || this.state === 'leap_windup';
+    const showGlyph = this.state === 'thrust_windup' || this.state === 'sweep_windup' || this.state === 'leap_windup' || this.state === 'grab_windup' || this.state === 'nova';
     this.glyph.visible = showGlyph;
     if (showGlyph) {
       // just above the shoulders so it stays inside the lock-on frame even for the Colossus

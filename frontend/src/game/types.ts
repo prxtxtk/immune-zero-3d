@@ -7,7 +7,8 @@ export const ARENA_RADIUS = 28;
 export const STANCE_COLORS = [0x22e6ff, 0xffb020, 0x2bff88] as const;
 export const STANCE_CSS = ['#22e6ff', '#ffb020', '#2bff88'] as const;
 
-export type AttackKind = 'normal' | 'thrust' | 'sweep' | 'bolt';
+/** nova = arena-wide blast: only dash i-frames (or standing in the safe zone) avoid it — jumping doesn't. */
+export type AttackKind = 'normal' | 'thrust' | 'sweep' | 'bolt' | 'nova';
 
 /**
  * How the player answered an incoming attack.
@@ -36,6 +37,8 @@ export interface CombatHost {
   /** Radial knockback on the player (boss phase-transition shockwave). */
   knockPlayer(fromX: number, fromZ: number, force: number): void;
   hitStop(seconds: number): void;
+  /** Anime impact frame (brief inverted flash). */
+  impact(seconds: number): void;
   readonly playerPos: THREE.Vector3;
   readonly time: number;
 }

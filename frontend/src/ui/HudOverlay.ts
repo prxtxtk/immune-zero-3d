@@ -87,6 +87,8 @@ export class HudOverlay {
   private goldT = 0;
   private readonly bannerEl: HTMLElement;
   private readonly controlsEl: HTMLElement;
+  private readonly comboEl: HTMLElement;
+  private readonly comboNum: HTMLElement;
   private modeBadge: 'local' | 'hosted' | 'offline' | null = null;
   private readonly bannerTitle: HTMLElement;
   private readonly bannerSub: HTMLElement;
@@ -150,7 +152,8 @@ export class HudOverlay {
     this.bossWrap = el('div', 'absolute top-24 left-1/2 -translate-x-1/2 w-[min(620px,78vw)] hidden text-center', root);
     const plate = el('div', 'flex items-center justify-center gap-3 mb-1.5', this.bossWrap);
     const pipBox = el('div', 'flex gap-2 items-center', plate);
-    for (let i = 0; i < 2; i++) this.bossNodes.push(el('div', 'boss-pip', pipBox));
+    // up to 3: the Colossus hides a third Deathblow node until its Apotheosis
+    for (let i = 0; i < 3; i++) this.bossNodes.push(el('div', 'boss-pip', pipBox));
     this.bossName = el('div', 'text-[15px] font-black tracking-[0.32em] text-rose-100 boss-name', plate, '');
     this.bossResist = el('div', 'text-[10px] tracking-widest font-bold min-w-[90px] text-left', plate);
     const bhp = el('div', 'bar-track h-1.5 rounded-sm mx-auto w-[86%]', this.bossWrap);
@@ -257,6 +260,12 @@ export class HudOverlay {
     this.statsText = el('div', 'mt-1.5 pt-1.5 border-t border-white/10 text-[10px] text-slate-400 tabular-nums', ctl);
 
     // --- center banner
+    // --- hit combo counter (right-middle, left of the Intel dock)
+    this.comboEl = el('div', 'absolute right-[340px] top-[42%] text-right transition-opacity duration-300 pointer-events-none max-[900px]:right-6', root);
+    this.comboEl.style.opacity = '0';
+    this.comboNum = el('div', 'text-6xl font-black italic leading-none tabular-nums drop-shadow-[0_0_14px_currentColor]', this.comboEl, '0');
+    el('div', 'text-xs font-black tracking-[0.5em] italic opacity-90', this.comboEl, 'HITS');
+
     // upper band, clear of the player, lock reticle and boss silhouette
     this.bannerEl = el('div', 'absolute top-[17%] left-1/2 -translate-x-1/2 text-center hidden pointer-events-none', root);
     this.bannerTitle = el('div', 'text-4xl font-black tracking-[0.2em] drop-shadow-[0_0_18px_currentColor]', this.bannerEl);
@@ -319,7 +328,7 @@ export class HudOverlay {
       this.set('bpl', this.bossPostL, bp, 'width');
       this.set('bpr', this.bossPostR, bp, 'width');
       // Deathblow pips: one per phase; lit = still standing, shattered = lysed
-      for (let i = 0; i < 2; i++) {
+      for (let i = 0; i < 3; i++) {
         const pip = this.bossNodes[i];
         const exists = i < b.pips;
         const lit = i < b.pipsLeft;
@@ -490,6 +499,24 @@ export class HudOverlay {
       this.modal.querySelector<HTMLButtonElement>('#resumeBtn')!.addEventListener('click', () => onResume());
     } else {
       this.modal.classList.add('hidden');
+    }
+  }
+
+  /** Anime-style hit counter on the right; pops on every change, gold while a Riposte is primed. */
+  setCombo(n: number, riposte: boolean): void {
+    const key = `${n}:${riposte}`;
+    if (this.last.get('combo') === key) return;
+    const prev = Number((this.last.get('combo') ?? '0:').split(':')[0]);
+    this.last.set('combo', key);
+    const show = n >= 2;
+    this.comboEl.style.opacity = show ? '1' : '0';
+    if (!show) return;
+    this.comboNum.textContent = String(n);
+    this.comboEl.style.color = riposte ? '#ffd34d' : n >= 20 ? '#ff6b82' : n >= 10 ? '#7ff8ff' : '#ffffff';
+    if (n > prev) {
+      this.comboEl.classList.remove('combo-pop');
+      void this.comboEl.offsetWidth;
+      this.comboEl.classList.add('combo-pop');
     }
   }
 

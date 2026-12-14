@@ -7,7 +7,7 @@ Updated after every slice. Newest entry on top.
 ## ▶ CURRENT STATUS (2026-12-14)
 
 ### 1. Latest commit & completed slices
-- **HEAD:** tag **`slice-4`** (branch `main`, local only — no remote configured).
+- **HEAD:** tag **`polish-apotheosis`** (branch `main`, remote `origin` = github.com/prxtxtk/immune-zero-3d).
 - Done: `slice-0` → `slice-1a` → `slice-1a2` → `slice-1a3` → `slice-1b` → `slice-1c` → `slice-2` → `slice-3` → `85f6ac6` (dashboard hint fix) → `polish-1` → `polish-bosses` → `polish-critique` → `polish-critique-2` → **`slice-4`**. **All slices in CLAUDE.md §9 are complete.**
 - **Deployed (2026-12-14):** GitHub https://github.com/prxtxtk/immune-zero-3d (public, MIT) · frontend https://immune-zero-3d.vercel.app (Vercel project `immune-zero-3d`, root `frontend`, `VITE_API_BASE` = Render URL, Vercel GitHub app installed → **auto-deploys on push to main**) · API https://immune-zero-3d-api.onrender.com (Render Blueprint `immune-zero-3d` from the public repo URL, `CORS_ORIGINS=https://immune-zero-3d.vercel.app`; **not** Git-connected → redeploy with *Manual Deploy* after backend changes).
 - **Still open:** Render `DATABASE_URL` is empty → SQLite, wiped on every redeploy/restart. Create a Neon project and paste its connection string into Render → Environment → `DATABASE_URL` yourself (it contains the DB password).
@@ -51,6 +51,42 @@ $env:LOCAL_INTEL_MODE='true';  .venv\Scripts\python.exe -m pytest tests\test_ws_
 .venv\Scripts\python.exe -m ml.export_openvino
 .venv\Scripts\python.exe -m ml.benchmark
 ```
+
+---
+
+## polish-apotheosis — movement, combat, anime ultimate, boss AI, hidden phase, living arenas  ✅ (2026-12-14)
+
+**Verify:** `npm --prefix frontend run build` → exit 0. Frontend-only; `/ws/swarm`, the Intel Dashboard and the stress test are unchanged.
+
+### Player feel (`Player.ts`, `Models` via the root)
+- **Sprint** ramps 8 → 10.6 u/s after 0.7 s of uninterrupted running (wider turning arcs). **Dash** is front-loaded (1.4× → 0.45× over the 0.2 s i-frames). **Banking** rolls into turns. Footfall dust while sprinting; landing ring + grit SFX.
+- **Iai Flash (new):** tap LMB = slash as before; *keep holding* ≥ 0.42 s → blade charges (light swells, ready ring + chime); release → 7.5 u dash-cut in 0.14 s with i-frames, a wedge hit covering the whole path (×2.1 dmg, counts as a finisher, ignores the boss's random BLOCK), a light-line drawn along the path, and an impact frame.
+- **Riposte:** every perfect deflect or Mikiri opens a 1.1 s window (gold blade light); the next slash lands at ×1.7 with RIPOSTE! FX/SFX.
+- **Deflect chains:** consecutive perfect deflects within 1.6 s escalate (×N text, climbing chime pitch, white sparks, an impact frame at ×4+, score ×N).
+- Weight: hit-stop scales (normal 22 ms · finisher 45 · riposte 70 · Iai 90 ms). **Hit-combo counter** HUD (right-middle, pops, gold while a riposte is primed; resets on taking a hit). **Anime impact frames** (inverted, high-contrast canvas flash) on Deathblows, Mikiri, Iai hits, deflect ×4, boss counters and Nova.
+
+### Ultimate — Thousand-Cut Lysis (replaces the single 360° Severance blast; same X gate)
+Charge (slow-mo raise) → **world freezes** → 10 blink-cuts across the target (boss in reach / locked swarm / self): each leaves a hanging diagonal light-slash in a stance colour, the T-Cell teleports to the end of each cut in its follow-through pose, cut SFX pitch climbs, camera holds on the centre and pulls back → **silent sheathe beat** (exposure drains to ~0.28, a single "kin") → every line flashes white and detonates: true-damage r=12 at the cut centre + the previous walls/pillars + impact frame. Verified live: Colossus 760 → 460 HP, exposure restored, world resumes.
+
+### Bosses (`Boss.ts`)
+- **Movement brain:** distance band + circle-strafe that flips direction / sometimes stands still every 1.1–3.1 s; Vanguard sprints to close gaps; 25–45 % of short recoveries end in a **backstep hop**; **Colossus footfalls** (shake + dust ring + sub thud per half-stride).
+- **Move selection:** per-boss, per-phase weighted tables with per-move cooldowns and a ×0.2 repeat penalty (no more leap spam).
+- **Colossus Phase 1** (was too easy): plain combo · *held* combo (+0.45 s on the slam) · combo → follow-up **perilous sweep** · combo → follow-up **thrust** · sweep · **Crushing Grab** (☣ jump/dash; 34 dmg + throw) · **Plate Barrage** (its orbiting plates hurled as 4 deflectable bolts, the last one delayed) · thrust.
+- **Colossus Phase 2:** flurry combo · combo→sweep · leap (cd 9 s) · **Crimson Fissures** (3 floor cracks racing out toward and either side of you — sidestep) · **Spore Rain** (5 crimson discs, one under you) · Plate Barrage · grab · thrust. Live sample: 6 distinct moves in 8 picks, 0 leaps.
+- **Hidden Phase — MRSA-Ω APOTHEOSIS:** the Deathblow on the last *visible* pip is a lie: "LYSED…?" → collapse → violet rise (3.6 s, impact frame, plates regenerate) → arena morphs to the Apotheosis theme, a **third Deathblow pip appears**, HP 85 %. It hovers and moves 1.4× faster; **Mirror Shield** re-tunes to your stance every 8 s; 5-hit combo with a long held 4th beat; **Phantom Step** (blink behind you + 2 slashes); **Blade Ring** (the plates become a double sweep on an off-beat: jump… jump); 4 fissures; 6-disc rain; and once below 45 % HP the **Apotheosis Nova**: it rises and charges 3.4 s while a cyan **sanctuary** appears across the arena; outside it = 45 dmg (new `nova` attack kind: jump doesn't save you, dash i-frames do), then it's grounded and EXHAUSTED for 2.6 s. Verified: inside 0 dmg / outside 45; victory only after the 3rd pip.
+- **Vanguard (harder):** HP 380 / posture 190, **2 phases**. **Kasumi Counter Stance** (white sheathed edge; hit it → no damage + instant 0.2 s counter-cut to deflect on reflex; wait it out → 0.42 s ☣ Iai thrust). **Phase 2 "Twin-Fang"** (draws a visible off-hand wakizashi): 5-hit strings with a held 3rd beat, double Lightning Steps, more counters, mix-up thrusts. Verified: counter → no damage, 0.2 s wind-up; real Deathblow → phase 2, 2 pips, fang visible.
+
+### Arenas (`Arena.ts`)
+New theme 3 **Apotheosis** (violet void, falling ash) with its own set: a colossal spiked halo ring framing the sky (moved high/wide after it sliced across the view in testing), orbiting crystal shards, turning hexagon/triangle floor sigil. Vascular: 40 tumbling **red blood cells**. Dojo: 30 rising **paper-lantern spores**. Citadel + Apotheosis: random **lightning storms** (flickering hemi/key flash + thunder).
+
+### Audio (`AudioSynth.ts`)
+New voices: iaiReady, iai, chain(level), riposte, ultCut(i), ultSheathe, resurrect, counterStance, hazardWarn, hazardBoom, grab, bossStep, step(land), thunder.
+
+### Also fixed
+- `Input`: `setPointerCapture` could throw (inactive pointer) *before* the press registered → that click was lost. Press first, capture best-effort.
+
+### Not verified
+- Hands-on human feel/balance of every new move (all verified by scripted state checks + screenshots, not by playing). Audio by ear. Pane FPS 77–130 with the new arenas (not measured on Intel UHD alone).
 
 ---
 

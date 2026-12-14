@@ -40,8 +40,13 @@ export class Input {
     target.addEventListener('pointerdown', (e) => {
       if (e.button <= 2) {
         if (e.button === 1) e.preventDefault(); // no autoscroll on middle-click
-        if (!this.locked) target.setPointerCapture(e.pointerId);
         this.press(`Mouse${e.button}`);
+        try {
+          // capture so a drag off the canvas still delivers pointerup (can throw for inactive pointers)
+          if (!this.locked) target.setPointerCapture(e.pointerId);
+        } catch {
+          /* press already registered; capture is best-effort */
+        }
       }
     });
     target.addEventListener('pointerup', (e) => {

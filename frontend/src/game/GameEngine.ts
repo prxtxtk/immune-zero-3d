@@ -15,10 +15,11 @@ import { AudioSynth } from './AudioSynth';
 import { Boss, COLOSSUS, VANGUARD } from './Boss';
 import { Input } from './Input';
 import { ParticleFX } from './ParticleFX';
-import { Player, SHOCKWAVE_COOLDOWN, WHIRL_COOLDOWN, type SlashEvent } from './Player';
+import { Player, RIPOSTE_WINDOW, SHOCKWAVE_COOLDOWN, WHIRL_COOLDOWN, type SlashEvent } from './Player';
 import { SwarmManager, type SlashResult } from './SwarmManager';
 import { RESOLVE_GAIN, STANCES, Weapons } from './Weapons';
 import {
+  ARENA_RADIUS,
   EnemyType,
   STANCE_COLORS,
   STANCE_CSS,
@@ -141,6 +142,11 @@ function createRenderer(): THREE.WebGLRenderer {
   throw new WebGLUnavailableError(last);
 }
 
+/** Thousand-Cut Lysis: number of blink-cuts, real seconds between them, and the silent sheathe beat. */
+const ULT_CUTS = 10;
+const ULT_CUT_GAP = 0.075;
+const ULT_STILL = 0.55;
+
 /** Swarmers allowed to swing at once during the mission (the stress test uses 3). */
 const MISSION_ATTACKERS = 2;
 
@@ -191,6 +197,20 @@ export class GameEngine implements CombatHost {
   private sevChargeT = 0;
   private sevZoom = 0;
   private lastFrameError = -1e9;
+  // ---- combat feel
+  /** anime impact frame: inverted high-contrast flash on the canvas (real seconds left) */
+  private impactT = 0;
+  private impactOn = false;
+  private deflectChain = 0;
+  private lastDeflectAt = -10;
+  private hitCombo = 0;
+  private comboT = 0;
+  // ---- Thousand-Cut Lysis (ultimate) sequence
+  private ult: { phase: 'cut' | 'still' | 'boom'; i: number; t: number; center: THREE.Vector3 } | null = null;
+  private readonly slashLines: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; t: number; life: number; flash: number; thick: number }[] = [];
+  private readonly lineA = new THREE.Vector3();
+  private readonly lineB = new THREE.Vector3();
+  private readonly ultFocus = new THREE.Vector3();
   private probeDelay = 4000;
   /** smoothed tall-boss framing factor (0 = normal rig) */
   private camTall = 0;
@@ -307,6 +327,31 @@ export class GameEngine implements CombatHost {
       this.fovKick = Math.max(this.fovKick, 0.4);
     };
     this.player.onSeveranceRequest = () => this.beginSeverance();
+    this.player.onIaiReady = () => {
+      this.audio.iaiReady();
+      const f = this.player.front(0.9);
+      this.fx.star(f.x, 1.5, f.z, STANCE_COLORS[this.weapons.stance]);
+    };
+    this.player.onFootstep = (x, z, heavy) => {
+      this.audio.step(false);
+      if (heavy) this.fx.burst(x, 0.08, z, 3, 0x8899aa, 1.4, 0.35, 0.1, 0.9, 0.5, 1);
+    };
+    this.player.onLand = (x, z) => {
+      this.audio.step(true);
+      this.fx.ring(x, z, 0x9fb4c8, 1.4, 0.25);
+      this.fx.burst(x, 0.08, z, 6, 0x8899aa, 2.2, 0.35, 0.1, 0.6, 0.5, 1);
+    };
+    this.arena.onThunder = () => this.audio.thunder();
+    // light-slash pool: the ultimate's hanging cuts + the Iai Flash line
+    const lineGeo = new THREE.BoxGeometry(1, 1, 1);
+    for (let k = 0; k < 14; k++) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+      const mesh = new THREE.Mesh(lineGeo, mat);
+      mesh.visible = false;
+      mesh.renderOrder = 15;
+      this.scene.add(mesh);
+      this.slashLines.push({ mesh, mat, t: 0, life: 0, flash: 0, thick: 0.05 });
+    }
     this.player.reset();
     this.snapCamera();
 
@@ -407,8 +452,20 @@ export class GameEngine implements CombatHost {
         this.recoil = 1; // camera micro-kick
         this.stats.deflects++;
         this.weapons.addResolve(RESOLVE_GAIN.deflect);
-        this.floatText(cx, 2.4, cz, 'DEFLECT', '#ffd34d', 15);
-        this.addScore(25);
+        // deflect chain: consecutive perfect deflects within 1.6 s escalate sparks, pitch and score
+        this.deflectChain = this.missionTime - this.lastDeflectAt < 1.6 ? this.deflectChain + 1 : 1;
+        this.lastDeflectAt = this.missionTime;
+        if (this.deflectChain >= 2) {
+          this.audio.chain(this.deflectChain);
+          this.fx.spray(cx, 1.45, cz, dx / dl, dz / dl, 4 + this.deflectChain * 3, 0xffffff, 18);
+          this.floatText(cx, 2.4, cz, `DEFLECT ×${this.deflectChain}`, this.deflectChain >= 4 ? '#ffffff' : '#ffd34d', 15 + Math.min(8, this.deflectChain * 1.5));
+          if (this.deflectChain >= 4) this.impact(0.05);
+        } else {
+          this.floatText(cx, 2.4, cz, 'DEFLECT', '#ffd34d', 15);
+        }
+        // Riposte window: the next slash hits much harder (blade glows gold)
+        this.player.riposteT = RIPOSTE_WINDOW;
+        this.addScore(25 * this.deflectChain);
         break;
       case 'guard':
         this.audio.guard();
@@ -423,6 +480,8 @@ export class GameEngine implements CombatHost {
         this.shake(0.55, dx / dl, dz / dl);
         break;
       case 'hit':
+        this.hitCombo = 0;
+        this.deflectChain = 0;
         this.audio.hurt();
         this.hud.hurt();
         this.fx.burst(p.pos.x, 1.2, p.pos.z, 16, 0xff3355, 7, 0.45, 0.13);
@@ -430,7 +489,7 @@ export class GameEngine implements CombatHost {
         this.shake(0.4, dx / dl, dz / dl);
         break;
       case 'evade':
-        if (kind === 'sweep' || kind === 'thrust') this.floatText(p.pos.x, 2.6, p.pos.z, 'EVADED', '#a8f0ff', 14);
+        if (kind === 'sweep' || kind === 'thrust' || kind === 'nova') this.floatText(p.pos.x, 2.6, p.pos.z, 'EVADED', '#a8f0ff', 14);
         break;
       case 'mikiri':
         this.audio.mikiri();
@@ -442,6 +501,8 @@ export class GameEngine implements CombatHost {
         this.shake(0.7, dx / dl, dz / dl);
         this.fovKick = 1;
         this.stats.mikiris++;
+        this.impact(0.07);
+        this.player.riposteT = RIPOSTE_WINDOW;
         this.weapons.addResolve(RESOLVE_GAIN.mikiri);
         this.addScore(300);
         break;
@@ -451,6 +512,68 @@ export class GameEngine implements CombatHost {
 
   floatText(x: number, y: number, z: number, text: string, color: string, size = 15): void {
     this.hud.floatText(x, y, z, text, color, size);
+  }
+
+  /** Anime impact frame: a brief inverted, high-contrast flash of the whole canvas. */
+  impact(seconds: number): void {
+    this.impactT = Math.max(this.impactT, seconds);
+  }
+
+  // ------------------------------------------------------------------ light-slash lines
+
+  /** Spawn a hanging light-cut from a to b (world). Returns the line so callers can flash it later. */
+  private spawnLine(a: THREE.Vector3, b: THREE.Vector3, color: THREE.ColorRepresentation, life: number, thick = 0.06): number {
+    let best = 0;
+    let bestT = Infinity;
+    for (let k = 0; k < this.slashLines.length; k++) {
+      const l = this.slashLines[k];
+      if (!l.mesh.visible) {
+        best = k;
+        break;
+      }
+      if (l.life - l.t < bestT) {
+        bestT = l.life - l.t;
+        best = k;
+      }
+    }
+    const l = this.slashLines[best];
+    const len = a.distanceTo(b);
+    l.mesh.position.copy(a).add(b).multiplyScalar(0.5);
+    l.mesh.lookAt(b);
+    l.mesh.scale.set(thick, thick, 0.001);
+    l.mesh.userData.len = len;
+    l.mat.color.set(color).multiplyScalar(2.2);
+    l.mat.opacity = 1;
+    l.mesh.visible = true;
+    l.t = 0;
+    l.life = life;
+    l.flash = 0;
+    l.thick = thick;
+    return best;
+  }
+
+  /** Lines draw in fast (40 ms), hold, then fade; a "flash" fattens + whitens them (detonation). */
+  private updateLines(realDt: number): void {
+    for (const l of this.slashLines) {
+      if (!l.mesh.visible) continue;
+      l.t += realDt;
+      const len = l.mesh.userData.len as number;
+      const grow = Math.min(1, l.t / 0.04);
+      let thick = l.thick;
+      if (l.flash > 0) {
+        l.flash = Math.max(0, l.flash - realDt);
+        const k = l.flash / 0.4;
+        thick = l.thick * (1 + 7 * k);
+        l.mat.color.setRGB(2.5, 2.5, 2.5);
+        l.mat.opacity = k;
+        if (l.flash <= 0) l.mesh.visible = false;
+      } else {
+        const fade = l.life - l.t;
+        l.mat.opacity = fade < 0.25 ? Math.max(0, fade / 0.25) : 1;
+        if (l.t >= l.life) l.mesh.visible = false;
+      }
+      l.mesh.scale.set(thick, thick, Math.max(0.001, len * grow));
+    }
   }
 
   /** Radial knockback on the player (boss phase-transition shockwave). */
@@ -508,6 +631,11 @@ export class GameEngine implements CombatHost {
     this.stressN = 0;
     this.sevChargeT = 0;
     this.wasSeveranceReady = false;
+    this.ult = null;
+    this.renderer.toneMappingExposure = 1.1;
+    for (const l of this.slashLines) l.mesh.visible = false;
+    this.hitCombo = this.deflectChain = 0;
+    this.impactT = 0;
     this.stats.deflects = this.stats.mikiris = this.stats.deathblows = 0;
     this.weapons.reset();
     this.player.reset();
@@ -628,10 +756,25 @@ export class GameEngine implements CombatHost {
     if (this.state === 'playing') this.simulate(realDt);
     else if (this.state === 'ended' || this.state === 'menu') this.fx.update(realDt * 0.5);
 
+    this.updateLines(realDt);
+    // anime impact frame (CSS filter on the canvas, real time so hit-stop can't stretch it)
+    this.impactT = Math.max(0, this.impactT - realDt);
+    const impactOn = this.impactT > 0;
+    if (impactOn !== this.impactOn) {
+      this.impactOn = impactOn;
+      this.renderer.domElement.style.filter = impactOn ? 'invert(1) grayscale(1) contrast(2.6)' : '';
+    }
+    // hit-combo counter decays after 2.4 s without a landed hit
+    if (this.hitCombo > 0) {
+      this.comboT -= realDt;
+      if (this.comboT <= 0) this.hitCombo = 0;
+    }
+    this.hud.setCombo(this.hitCombo, this.player.riposteT > 0);
+
     this.updateCamera(realDt);
-    // dynamic boss mood: Colossus Phase 2 or any active AMR resistance ≥ 60% -> crimson-violet
+    // dynamic boss mood: Colossus Phase 2+ or any active AMR resistance ≥ 60% -> crimson-violet
     const resisted = this.weapons.mutationsEnabled && this.weapons.dominantResist() >= 0;
-    const mood = (this.boss.active && this.boss.phase === 2) || resisted ? 1 : 0;
+    const mood = (this.boss.active && this.boss.phase >= 2) || resisted ? 1 : 0;
     this.arena.update(realDt, now / 1000, this.player.pos, mood);
     const hb = this.boss.active ? this.boss : this.vanguard.active ? this.vanguard : null;
     this.hud.update(
@@ -670,7 +813,7 @@ export class GameEngine implements CombatHost {
           maxHp: hb?.maxHp ?? 1,
           posture: hb?.posture ?? 0,
           maxPosture: hb?.maxPosture ?? 1,
-          pips: hb?.def.phases ?? 0,
+          pips: hb?.pipCount ?? 0,
           pipsLeft: hb?.pipsLeft ?? 0,
           resist: hb?.resist ?? -1,
           key: hb?.def.key ?? '',
@@ -700,7 +843,11 @@ export class GameEngine implements CombatHost {
 
   private simulate(realDt: number): void {
     let scale = 1;
-    if (this.sevChargeT > 0) {
+    if (this.ult) {
+      // Thousand-Cut Lysis: the whole world is frozen while the cuts play out
+      this.updateUlt(realDt);
+      scale = 0;
+    } else if (this.sevChargeT > 0) {
       // Phage Severance charge: dramatic 0.35x slow-mo, then release
       this.sevChargeT -= realDt;
       scale = SEVERANCE_SCALE;
@@ -875,10 +1022,23 @@ export class GameEngine implements CombatHost {
         if (res === 'phase') {
           this.addScore(2000);
           this.hud.banner('PHASE NODE LYSED', 'MRSA-Omega Colossus enters Phase 2', '#ff4060', 2.4);
+        } else if (res === 'hidden') {
+          // the false victory: a beat of "LYSED"… then the hidden phase reveals itself
+          this.addScore(3000);
+          this.hud.banner('MRSA-OMEGA LYSED…?', 'Something in the biofilm refuses to die', '#e0b0ff', 1.6);
+          window.setTimeout(() => {
+            if (this.state !== 'playing' || !this.boss.apotheosis) return;
+            this.hud.banner('MRSA-Ω APOTHEOSIS', 'Hidden phase · a third Deathblow node awakens · the shield now MIRRORS your stance', '#e0b0ff', 3.4);
+            this.arena.setTheme(3);
+            this.audio.banner();
+          }, 1500);
         } else {
-          this.addScore(5000);
-          this.hud.banner('MRSA-OMEGA LYSED', 'Infection cleared', '#2bff88', 2.8);
+          this.addScore(this.boss.apotheosis ? 9000 : 5000);
+          this.hud.banner('MRSA-OMEGA LYSED', this.boss.apotheosis ? 'Apotheosis broken · infection cleared' : 'Infection cleared', '#2bff88', 2.8);
         }
+      } else if (res === 'phase') {
+        this.addScore(1500);
+        this.hud.banner('TWIN-FANG AWAKENS', 'The Vanguard draws its second blade · 5-hit strings · Kasumi counter stance', '#ffb347', 2.6);
       }
       b.deathblowCandidate = false;
       return true;
@@ -910,6 +1070,7 @@ export class GameEngine implements CombatHost {
 
   private deathblowFX(x: number, z: number, big: boolean): void {
     this.audio.deathblow();
+    this.impact(big ? 0.09 : 0.04);
     this.slowMo(big ? 0.35 : 0.2);
     this.zoomT = big ? 0.9 : 0.45; // low-angle execution cam
     this.shake(big ? 0.9 : 0.45);
@@ -918,7 +1079,14 @@ export class GameEngine implements CombatHost {
 
   private onSlash(e: SlashEvent): void {
     // the katana's translucent ribbon trail carries the slash read — no flat ground crescents
-    if (e.kind === 'slash') {
+    if (e.iai) {
+      // Iai Flash: a razor line of light along the whole dash, drawn after we've already passed
+      this.audio.iai();
+      this.lineA.set(e.iai.x0, 1.25, e.iai.z0);
+      this.lineB.set(e.iai.x1, 1.25, e.iai.z1);
+      this.spawnLine(this.lineA, this.lineB, STANCE_COLORS[e.stance], 0.55, 0.07);
+      this.fovKick = Math.max(this.fovKick, 0.9);
+    } else if (e.kind === 'slash') {
       this.audio.slash(e.stance, e.combo);
     } else if (e.kind === 'whirl') {
       this.fx.ring(e.x, e.z, STANCE_COLORS[e.stance], (e.range ?? 4) + 0.5, 0.3);
@@ -945,9 +1113,23 @@ export class GameEngine implements CombatHost {
       if (out.resisted > 0) this.audio.thud();
       else if (out.effective > 0) this.audio.effective();
       else this.audio.hit();
-      this.hitStop(0.022);
-      this.shake(0.08, Math.sin(e.yaw), Math.cos(e.yaw));
+      // hit-stop scales with weight: finishers, ripostes and the Iai land heavier
+      const finisher = e.combo === STANCES[e.stance].comboLen - 1;
+      this.hitStop(e.iai ? 0.09 : e.riposte ? 0.07 : finisher ? 0.045 : 0.022);
+      this.shake(e.iai || e.riposte ? 0.3 : finisher ? 0.16 : 0.08, Math.sin(e.yaw), Math.cos(e.yaw));
       this.addScore(out.hits * 10 + out.effective * 10);
+      this.hitCombo += out.hits;
+      this.comboT = 2.4;
+      if (e.iai) {
+        this.impact(0.06);
+        this.floatText(this.player.pos.x, 3.0, this.player.pos.z, `IAI FLASH ×${out.hits}`, STANCE_CSS[e.stance], 20);
+      }
+      if (e.riposte) {
+        this.audio.riposte();
+        const f = this.player.front(1.4);
+        this.fx.spray(f.x, 1.4, f.z, Math.sin(e.yaw), Math.cos(e.yaw), 18, 0xffd34d, 16);
+        this.floatText(f.x, 2.8, f.z, 'RIPOSTE!', '#ffd34d', 20);
+      }
     }
   }
 
@@ -995,11 +1177,98 @@ export class GameEngine implements CombatHost {
     return true;
   }
 
-  /** 360° Triple-Helix Crescent: true damage r=12, shatters projectiles, purifies AMR −35%. */
+  /**
+   * End of the charge: begin Thousand-Cut Lysis. Centre = locked target / nearest boss in reach /
+   * the player. The world freezes; the T-Cell blink-cuts ULT_CUTS times across it, leaving light-slashes
+   * hanging in the air; a dead-silent sheathe beat; then every cut detonates at once.
+   */
   private releaseSeverance(): void {
+    const p = this.player.pos;
+    const c = new THREE.Vector3(p.x, 0, p.z);
+    let best = 14;
+    for (const b of this.bosses) {
+      if (!b.targetable) continue;
+      const d = Math.hypot(b.pos.x - p.x, b.pos.z - p.z);
+      if (d < best) {
+        best = d;
+        c.set(b.pos.x, 0, b.pos.z);
+      }
+    }
+    if (best === 14 && this.lock?.kind === 'swarm') c.set(this.lockPos.x, 0, this.lockPos.z);
+    this.ult = { phase: 'cut', i: 0, t: 0, center: c };
+    this.ultFocus.copy(c);
+    this.weapons.consumeSeverance();
+    this.floatText(c.x, 4.2, c.z, '千 THOUSAND-CUT LYSIS', '#ffffff', 24);
+    this.impact(0.06);
+    this.bloomDuck = 0.4;
+  }
+
+  private updateUlt(realDt: number): void {
+    const u = this.ult!;
+    u.t += realDt;
+    const c = u.center;
+    if (u.phase === 'cut') {
+      if (u.t < ULT_CUT_GAP) return;
+      u.t = 0;
+      // chord across the target, every cut a different angle, height and tilt
+      const a0 = u.i * 2.399963 + Math.random() * 0.4;
+      const a1 = a0 + Math.PI + (Math.random() - 0.5) * 1.1;
+      const r = 6.2 + Math.random() * 1.6;
+      this.lineA.set(c.x + Math.cos(a0) * r, 0.35 + Math.random() * 2.6, c.z + Math.sin(a0) * r);
+      this.lineB.set(c.x + Math.cos(a1) * r, 0.35 + Math.random() * 2.6, c.z + Math.sin(a1) * r);
+      // keep the cut inside the arena
+      for (const v of [this.lineA, this.lineB]) {
+        const rr = Math.hypot(v.x, v.z);
+        const lim = ARENA_RADIUS - 1.2;
+        if (rr > lim) v.multiplyScalar(lim / rr).setY(v.y * (rr / lim));
+      }
+      this.spawnLine(this.lineA, this.lineB, STANCE_COLORS[u.i % 3], 3, 0.05 + Math.random() * 0.03);
+      const yaw = Math.atan2(this.lineB.x - this.lineA.x, this.lineB.z - this.lineA.z);
+      this.player.ultCutTo(this.lineB.x, this.lineB.z, yaw, u.i);
+      this.fx.spray(this.lineB.x, 1.3, this.lineB.z, Math.sin(yaw), Math.cos(yaw), 6, STANCE_COLORS[u.i % 3], 14);
+      this.audio.ultCut(u.i);
+      this.shake(0.12, Math.sin(yaw), Math.cos(yaw));
+      u.i++;
+      if (u.i >= ULT_CUTS) {
+        u.phase = 'still';
+        u.t = 0;
+        // the T-Cell lands facing away from the target, blade sheathing: total silence
+        const away = Math.atan2(this.player.pos.x - c.x, this.player.pos.z - c.z);
+        const sx = c.x + Math.sin(away) * 5.5;
+        const sz = c.z + Math.cos(away) * 5.5;
+        const rr = Math.hypot(sx, sz);
+        const lim = ARENA_RADIUS - 1.5;
+        this.player.ultSheathePose(rr > lim ? (sx * lim) / rr : sx, rr > lim ? (sz * lim) / rr : sz, away);
+        this.audio.ultSheathe();
+      }
+    } else if (u.phase === 'still') {
+      // the world drains of light; only the cuts burn
+      const k = Math.min(1, u.t / 0.18);
+      this.renderer.toneMappingExposure = 1.1 - 0.82 * k;
+      if (u.t >= ULT_STILL) {
+        u.phase = 'boom';
+        u.t = 0;
+        this.renderer.toneMappingExposure = 1.1;
+        for (const l of this.slashLines) if (l.mesh.visible) l.flash = 0.4;
+        this.detonateSeverance(c.x, c.z);
+      }
+    } else if (u.t >= 0.12) {
+      this.ult = null; // world resumes
+    }
+  }
+
+  /** The detonation: 360° true damage r=12 around the cut centre, shatters projectiles, purifies AMR −35%. */
+  private detonateSeverance(x: number, z: number): void {
     const p = this.player;
-    const x = p.pos.x;
-    const z = p.pos.z;
+    // the true-damage blast is centred on the cuts, not on where the T-Cell landed
+    const px = p.pos.x;
+    const pz = p.pos.z;
+    p.pos.x = x;
+    p.pos.z = z;
+    p.releaseSeverance(this.weapons.stance); // emits the true-damage 360° slash event
+    p.pos.x = px;
+    p.pos.z = pz;
+    this.impact(0.09);
     p.releaseSeverance(this.weapons.stance); // emits the true-damage 360° slash event
     this.swarm.vaporizeBolts(x, z, SEVERANCE_RADIUS + 0.5);
     this.weapons.consumeSeverance();
@@ -1087,7 +1356,9 @@ export class GameEngine implements CombatHost {
 
   /** Writes desired camera position + look point for the current rig state. */
   private computeCameraGoal(zoomK: number): void {
-    const p = this.player.pos;
+    // during the ultimate the camera holds on the cut centre (the T-Cell is teleporting around it)
+    const p = this.ult ? this.ultFocus : this.player.pos;
+    const ultPull = this.ult ? 5.5 : 0;
     const fx = Math.sin(this.camYaw);
     const fz = Math.cos(this.camYaw);
     const rx = -fz; // right vector of (sin, cos)
@@ -1098,7 +1369,7 @@ export class GameEngine implements CombatHost {
     const tall = this.lock?.kind === 'boss' ? Math.max(0, this.lock.boss.def.topY - 3.2) * (1 - zoomK) : 0;
     this.camTall += (tall - this.camTall) * 0.08;
     const tk = this.camTall;
-    const dist = (CAM_DIST + tk * 1.1) * (1 - 0.42 * zoomK) * (1 - 0.18 * this.sevZoom) - this.recoil * 0.6;
+    const dist = (CAM_DIST + tk * 1.1 + ultPull) * (1 - 0.42 * zoomK) * (1 - 0.18 * this.sevZoom) - this.recoil * 0.6;
     const pitch = this.camPitch * (1 - 0.75 * zoomK) - 0.05 * zoomK;
     const shoulder = CAM_SHOULDER * (1 + 0.6 * zoomK + tk * 0.3);
     const pivotY = p.y * 0.5 + CAM_LOOK_Y - 0.5 * zoomK + tk * 0.45;

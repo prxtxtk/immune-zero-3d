@@ -82,6 +82,24 @@ const THEMES: Theme[] = [
     rimLight: C(1.0, 0.15, 0.2),
     spot: 1,
   },
+  // 3 — MRSA-Ω Apotheosis (hidden phase): violet void, white-violet sigils, falling ash
+  {
+    base: C(0.02, 0.012, 0.035),
+    edge: C(0.06, 0.015, 0.09),
+    grid: C(0.55, 0.3, 0.95),
+    conduit: C(0.85, 0.3, 1.0),
+    rim: C(0.7, 0.3, 1.0),
+    fog: C(0.03, 0.012, 0.05),
+    fogDensity: 0.024,
+    ground: C(0.03, 0.015, 0.045),
+    spore: C(0.85, 0.65, 1.0),
+    sporeRise: -1.2,
+    shaft: C(0.6, 0.3, 1.0),
+    hemiSky: C(0.45, 0.25, 0.7),
+    hemiGround: C(0.05, 0.01, 0.08),
+    rimLight: C(0.8, 0.4, 1.0),
+    spot: 1,
+  },
 ];
 
 const MOOD_FOG = C(0.07, 0.015, 0.075);
@@ -116,6 +134,21 @@ export class Arena {
   private morphT = 1;
   theme = 0;
   private mood = 0;
+  // living set pieces
+  private cells: THREE.InstancedMesh | null = null;
+  private lanterns: THREE.InstancedMesh | null = null;
+  private halo: THREE.Group | null = null;
+  private shards: THREE.Group | null = null;
+  private sigil: THREE.Mesh | null = null;
+  private readonly m4 = new THREE.Matrix4();
+  private readonly q = new THREE.Quaternion();
+  private readonly e = new THREE.Euler();
+  private readonly v = new THREE.Vector3();
+  private readonly sc = new THREE.Vector3();
+  // storm: Citadel / Apotheosis lightning
+  private thunderT = 6;
+  private flashK = 0;
+  onThunder: () => void = () => {};
 
   constructor(private readonly scene: THREE.Scene) {
     this.cur = this.cloneTheme(THEMES[0]);
@@ -173,7 +206,7 @@ export class Arena {
       scene.add(s);
     }
 
-    this.sets.push(this.buildVascular(), this.buildDojo(), this.buildCitadel());
+    this.sets.push(this.buildVascular(), this.buildDojo(), this.buildCitadel(), this.buildApotheosis());
     this.sets.forEach((g, i) => {
       g.scale.y = i === 0 ? 1 : 0.001;
       g.visible = i === 0;
@@ -255,6 +288,8 @@ export class Arena {
       }
     }
     this.apply();
+    this.animateSets(dt, t);
+    this.storm(dt);
     const u = this.floorMat.uniforms;
     u.uTime.value = t;
     (u.uPlayer.value as THREE.Vector2).set(player.x, -player.z);
@@ -321,6 +356,11 @@ export class Arena {
       v.scale.set(0.97, 2.35, 1);
       g.add(v);
     }
+    // red blood cells tumbling through the vessel beyond the ribs
+    const cellMat = new THREE.MeshStandardMaterial({ color: 0x5a0610, emissive: 0x8a0c18, emissiveIntensity: 0.55, roughness: 0.5 });
+    this.cells = new THREE.InstancedMesh(new THREE.TorusGeometry(0.55, 0.3, 8, 18), cellMat, 40);
+    this.cells.frustumCulled = false;
+    g.add(this.cells);
     return g;
   }
 
@@ -356,7 +396,115 @@ export class Arena {
       gate.add(t1);
       g.add(gate);
     }
+    // paper-lantern spores drifting up between the gates
+    const lanMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 0.85, 0.35), toneMapped: false });
+    this.lanterns = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.2, 0.42, 6), lanMat, 30);
+    this.lanterns.frustumCulled = false;
+    g.add(this.lanterns);
     return g;
+  }
+
+  /** Apotheosis: a colossal rotating halo overhead, orbiting crystal shards, a turning floor sigil. */
+  private buildApotheosis(): THREE.Group {
+    const g = new THREE.Group();
+    const glow = this.accent();
+    const dark = new THREE.MeshStandardMaterial({ color: 0x120818, metalness: 0.6, roughness: 0.3, flatShading: true });
+    // high and wide: it frames the sky above the arena instead of slicing through the view
+    this.halo = new THREE.Group();
+    this.halo.position.y = 30;
+    this.halo.rotation.x = 0.12;
+    const HR = 34;
+    this.halo.add(new THREE.Mesh(new THREE.TorusGeometry(HR, 0.35, 8, 200), glow));
+    this.halo.add(new THREE.Mesh(new THREE.TorusGeometry(HR - 1.6, 0.14, 6, 180), dark));
+    for (let k = 0; k < 24; k++) {
+      const a = (k / 24) * Math.PI * 2;
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.45, 3.5 + (k % 3) * 2, 4), k % 2 ? glow : dark);
+      spike.position.set(Math.cos(a) * HR, 0, Math.sin(a) * HR);
+      // point each spike radially outward from the ring
+      spike.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(Math.cos(a), 0, Math.sin(a)));
+      this.halo.add(spike);
+    }
+    g.add(this.halo);
+    this.shards = new THREE.Group();
+    for (let k = 0; k < 12; k++) {
+      const s = new THREE.Mesh(new THREE.OctahedronGeometry(0.9 + (k % 3) * 0.5, 0), k % 3 === 0 ? glow : dark);
+      const a = (k / 12) * Math.PI * 2;
+      const r = RIM_R + 2 + (k % 3) * 2.5;
+      s.position.set(Math.cos(a) * r, 4 + (k % 4) * 2.4, Math.sin(a) * r);
+      s.scale.y = 2.2;
+      this.shards.add(s);
+    }
+    g.add(this.shards);
+    const sigMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.9, 0.45, 1.6), transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+    this.sigil = new THREE.Mesh(new THREE.RingGeometry(11.2, 11.6, 6, 1), sigMat);
+    this.sigil.rotation.x = -Math.PI / 2;
+    this.sigil.position.y = 0.05;
+    const inner = new THREE.Mesh(new THREE.RingGeometry(6.4, 6.65, 96, 1), sigMat);
+    this.sigil.add(inner);
+    const tri = new THREE.Mesh(new THREE.RingGeometry(11.0, 11.25, 3, 1), sigMat);
+    tri.rotation.z = Math.PI;
+    this.sigil.add(tri);
+    g.add(this.sigil);
+    return g;
+  }
+
+  /** Per-frame motion of the living set pieces (only the visible set does work). */
+  private animateSets(dt: number, t: number): void {
+    if (this.cells && this.sets[0].visible) {
+      for (let i = 0; i < 40; i++) {
+        const sp = 0.03 + (i % 5) * 0.012;
+        const a = (i / 40) * Math.PI * 2 + t * sp;
+        const r = ARENA_RADIUS + 5 + (i % 4) * 3.2;
+        this.v.set(Math.cos(a) * r, 1.5 + ((i * 37) % 9) + Math.sin(t * 0.7 + i) * 0.8, Math.sin(a) * r);
+        this.e.set(t * 0.4 + i, t * 0.3 + i * 0.5, 0);
+        this.q.setFromEuler(this.e);
+        this.sc.setScalar(0.8 + (i % 3) * 0.35);
+        this.cells.setMatrixAt(i, this.m4.compose(this.v, this.q, this.sc));
+      }
+      this.cells.instanceMatrix.needsUpdate = true;
+    }
+    if (this.lanterns && this.sets[1].visible) {
+      for (let i = 0; i < 30; i++) {
+        const a = (i / 30) * Math.PI * 2 + Math.sin(t * 0.1 + i) * 0.05;
+        const r = ARENA_RADIUS + 2 + (i % 5) * 2.2;
+        const y = ((t * (0.35 + (i % 4) * 0.08) + i * 1.7) % 16) + 0.5;
+        this.v.set(Math.cos(a) * r + Math.sin(t + i) * 0.4, y, Math.sin(a) * r);
+        this.e.set(0, t * 0.5 + i, Math.sin(t * 1.3 + i) * 0.15);
+        this.q.setFromEuler(this.e);
+        this.sc.setScalar(y > 14 ? Math.max(0.01, (16.5 - y) / 2.5) : 1);
+        this.lanterns.setMatrixAt(i, this.m4.compose(this.v, this.q, this.sc));
+      }
+      this.lanterns.instanceMatrix.needsUpdate = true;
+    }
+    if (this.halo && this.sets[3].visible) {
+      this.halo.rotation.y += dt * 0.12;
+      this.shards!.rotation.y -= dt * 0.08;
+      this.shards!.children.forEach((s, k) => {
+        s.rotation.y += dt * (0.5 + (k % 3) * 0.3);
+        s.position.y += Math.sin(t * 0.9 + k) * dt * 0.6;
+      });
+      this.sigil!.rotation.z += dt * 0.15;
+      (this.sigil!.children[0] as THREE.Mesh).rotation.z -= dt * 0.4;
+      ((this.sigil!.material as THREE.MeshBasicMaterial).opacity = 0.35 + 0.2 * Math.sin(t * 2.2));
+    }
+  }
+
+  /** Citadel / Apotheosis storm: random lightning flashes the sky (hemi + key light). */
+  private storm(dt: number): void {
+    const stormy = this.toIdx >= 2;
+    if (stormy) {
+      this.thunderT -= dt;
+      if (this.thunderT <= 0) {
+        this.thunderT = 5 + Math.random() * 8;
+        this.flashK = 1;
+        this.onThunder();
+      }
+    }
+    this.flashK *= Math.exp(-dt * 5.5);
+    const flicker = this.flashK > 0.05 ? (Math.random() < 0.35 ? 0.4 : 1) : 1;
+    const k = this.flashK * flicker;
+    this.hemi.intensity = 0.7 + k * 2.4;
+    this.key.intensity = 1.0 + k * 1.8;
   }
 
   /** Jagged basalt / chitin spires with crimson fissures. */
