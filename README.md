@@ -4,6 +4,8 @@
 
 Built for **Intel "Game for Good 2026" — Track 3: Humanity XP** (CMRIT Bengaluru × Intel).
 
+**Play it:** https://immune-zero-3d.vercel.app (hosted mode: in-browser swarm AI). **API:** https://immune-zero-3d-api.onrender.com/api/health. The free Render instance sleeps when idle, so the first leaderboard call can take ~1 min. The OpenVINO engines run only in local Intel mode; see below.
+
 You are a T-Cell Ronin fighting evolving superbugs with three Phage-Blade stances. Every stance you over-use breeds resistance: above 60%, pathogens grow a matching shield that blunts that stance's posture damage by 70%. You win the way clinicians fight real AMR: rotate your "antibiotics", deflect on the beat, and break the MRSA-Omega Colossus before it adapts.
 
 ---

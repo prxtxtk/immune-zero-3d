@@ -9,7 +9,9 @@ Updated after every slice. Newest entry on top.
 ### 1. Latest commit & completed slices
 - **HEAD:** tag **`slice-4`** (branch `main`, local only — no remote configured).
 - Done: `slice-0` → `slice-1a` → `slice-1a2` → `slice-1a3` → `slice-1b` → `slice-1c` → `slice-2` → `slice-3` → `85f6ac6` (dashboard hint fix) → `polish-1` → `polish-bosses` → `polish-critique` → `polish-critique-2` → **`slice-4`**. **All slices in CLAUDE.md §9 are complete.**
-- Not done (needs you): push to a git remote, create the Render + Vercel projects and set their env vars, pick a project `LICENSE`.
+- **Deployed (2026-12-14):** GitHub https://github.com/prxtxtk/immune-zero-3d (public, MIT) · frontend https://immune-zero-3d.vercel.app (Vercel project `immune-zero-3d`, root `frontend`, `VITE_API_BASE` = Render URL, Vercel GitHub app installed → **auto-deploys on push to main**) · API https://immune-zero-3d-api.onrender.com (Render Blueprint `immune-zero-3d` from the public repo URL, `CORS_ORIGINS=https://immune-zero-3d.vercel.app`; **not** Git-connected → redeploy with *Manual Deploy* after backend changes).
+- **Still open:** Render `DATABASE_URL` is empty → SQLite, wiped on every redeploy/restart. Create a Neon project and paste its connection string into Render → Environment → `DATABASE_URL` yourself (it contains the DB password).
+- Verified live: site 200, bundle contains the Render URL (no localhost), CORS allows only the Vercel origin, health `hosted`, 8 benchmark rows, `POST /api/runs` 201 from the Vercel page, leaderboard shows it, 0 console errors, 131 FPS. One test run `deploy-check` is on the SQLite leaderboard (it disappears once Neon is set).
 
 ### 2. Files modified in the latest work (`polish-1`)
 `frontend/src/game/`: `Arena.ts` (new), `Boss.ts`, `GameEngine.ts`, `Models.ts`, `Player.ts`, `SwarmManager.ts`, `ParticleFX.ts`, `Weapons.ts`, `AudioSynth.ts`, `types.ts` · `frontend/src/ui/HudOverlay.ts` · `frontend/src/style.css` · `docs/HANDOFF.md`.
