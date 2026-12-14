@@ -27,7 +27,9 @@ const MAX_POSTURE = 100;
 /** cos(100°): a HELD guard covers a 200° frontal arc (a perfect deflect works from any side). */
 const GUARD_ARC_COS = Math.cos((100 * Math.PI) / 180);
 /** A tap keeps the guard up at least this long, so the full deflect window is always live. */
-const GUARD_TAP_HOLD = 0.22;
+// Must cover the widest deflect window (Emerald 0.34 s): if the guard drops before the window ends,
+// a correctly-timed early tap becomes a plain hit. Spam is policed by the mash-press rule instead.
+const GUARD_TAP_HOLD = 0.36;
 /** After taking a hit: brief invulnerability so stacked swings can't chain-kill. */
 const HIT_IFRAMES = 0.45;
 
@@ -305,9 +307,9 @@ export class Player {
       // Once you whiff, spam stays penalised until you stop for half a second; a reader's presses each
       // meet an attack (deflect or block), so rhythm deflects (kunai volleys, flurries) keep full windows.
       // Mash mode is sticky: once in it, a lucky deflect doesn't clear it — only a calm 0.55 s gap does.
-      const quick = this.time - this.lastGuardPress < 0.55;
+      const quick = this.time - this.lastGuardPress < 0.45;
       const mash = quick && (!this.lastPressContact || this.lastPressMash);
-      this.deflectPenalty = mash ? 0.75 : 0;
+      this.deflectPenalty = mash ? 0.6 : 0; // mash press keeps 40% of the window
       this.lastPressMash = mash;
       this.lastPressContact = false;
       this.guardStart = this.time;

@@ -54,6 +54,15 @@ $env:LOCAL_INTEL_MODE='true';  .venv\Scripts\python.exe -m pytest tests\test_ws_
 
 ---
 
+## tune-easier — easier parry, slightly weaker Colossus  ✅ (2026-12-14)
+
+- **Bug found:** a tap kept the guard up only 0.22 s (`GUARD_TAP_HOLD`), which silently capped every deflect window at ~0.2 s: a tap 200–260 ms before impact was a plain HIT. Now 0.36 s (covers the widest window); spam stays policed by the mash rule.
+- Deflect windows: Cyan/Amber 0.24 → 0.30 s, Emerald 0.28 → 0.34 s. Mash-press: within 0.45 s (was 0.55) of a whiffed press, keeps 40% of the window (was 25%).
+- Colossus: HP 1000 → 850, posture 300 → 270, combo dmg [14,22] → [12,19] (posture [20,32] → [18,28]), guards 40% of plain slashes (Vanguard keeps 50%). The Vanguard is unchanged.
+- Measured (dev build): single tap 60/120/200/260 ms before impact → deflect (200/260 were hits before); 290 → guard; sloppy reader (60–240 ms early) 85% perfect (was 50%); kunai volley 3/3; RMB spam 37% perfect. Colossus values confirmed in the running build. Not hand-played.
+
+---
+
 ## polish-critic — independent critic review + fixes  ✅ (2026-12-14)
 
 An independent critic agent (fresh context, no access to this conversation) played the dev build live and read the code: **5.8/10 overall**, full report + per-parameter scores in `docs/GAMER_CRITIQUE_2.md`. Its two critical findings were confirmed in code: plain slashes broke boss posture faster than deflects (Amber 40 posture/hit vs 28–42 per deflect, and Amber bypassed boss blocks), and the anti-mash rule let a 320 ms RMB spam land 72% perfect deflects.

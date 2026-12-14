@@ -23,6 +23,8 @@ const FEINT_WINDUP = 0.62;
 const COMBO_ARC_COS = Math.cos((65 * Math.PI) / 180);
 /** Bosses guard this share of plain slashes while idle/recovering (more when mashed). */
 const BOSS_BLOCK = 0.5;
+/** the Colossus is a lumbering titan: it guards a little less often than the duelist */
+const COLOSSUS_BLOCK = 0.4;
 /** Posture a plain slash deals to a boss (deflects / ripostes / Iai / punish windows deal full). */
 const SLASH_POSTURE_VS_BOSS = 0.45;
 
@@ -143,8 +145,8 @@ export const COLOSSUS: BossDef = {
   key: 'colossus',
   name: 'MRSA-OMEGA COLOSSUS',
   radius: 2.2,
-  hp: 1000,
-  posture: 300,
+  hp: 850,
+  posture: 270,
   phases: 2,
   // Phase 1: slash -> slash -> DELAYED heavy slam (hold your deflect!)
   // Phase 2: 4-hit accelerating flurry, each wind-up shorter than the last (Genichiro rhythm)
@@ -165,8 +167,8 @@ export const COLOSSUS: BossDef = {
   hipBase: 2.45,
   centerY: 3.3,
   topY: 6.1,
-  dmg: [14, 22],
-  pdmg: [20, 32],
+  dmg: [12, 19],
+  pdmg: [18, 28],
 };
 
 export type BossState =
@@ -767,7 +769,7 @@ export class Boss {
     if (ev.kind === 'slash' && !opener && guarded) {
       // block chance climbs with mashing; Amber's guard-break halves it instead of ignoring it
       const mash = Math.min(0.3, Math.max(0, this.mashHits - 2) * 0.06);
-      const blockChance = (BOSS_BLOCK + mash) * (s.breaksGuard ? 0.5 : 1);
+      const blockChance = ((this.def.key === 'colossus' ? COLOSSUS_BLOCK : BOSS_BLOCK) + mash) * (s.breaksGuard ? 0.5 : 1);
       if (Math.random() < blockChance) {
         this.addPosture(s.postureDmg * 0.15, host);
         this.fx.spray(this.pos.x, this.def.centerY * 0.6, this.pos.z, -dx, -dz, 8, 0xfff2b0, 9);
