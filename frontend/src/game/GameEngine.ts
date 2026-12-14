@@ -142,6 +142,16 @@ function createRenderer(): THREE.WebGLRenderer {
   throw new WebGLUnavailableError(last);
 }
 
+const FLASH_KEY = 'immune-zero-3d:flash';
+function loadFlashMode(): 'soft' | 'full' | 'off' {
+  try {
+    const v = localStorage.getItem(FLASH_KEY);
+    return v === 'full' || v === 'off' ? v : 'soft';
+  } catch {
+    return 'soft';
+  }
+}
+
 /** A running stance ultimate (style = stance index). The world is frozen while it plays. */
 interface UltState {
   style: 0 | 1 | 2;
@@ -217,6 +227,7 @@ export class GameEngine implements CombatHost {
   /** anime impact frame: inverted high-contrast flash on the canvas (real seconds left) */
   private impactT = 0;
   private impactOn = false;
+  private flashMode: 'soft' | 'full' | 'off' = loadFlashMode();
   private deflectChain = 0;
   private lastDeflectAt = -10;
   private hitCombo = 0;
@@ -230,6 +241,8 @@ export class GameEngine implements CombatHost {
   private probeDelay = 4000;
   /** smoothed tall-boss framing factor (0 = normal rig) */
   private camTall = 0;
+  /** smoothed lock-on shoulder shift (0 free … 1 locked) */
+  private camLockSh = 0;
   private bloomDuck = 0;
   private wasSeveranceReady = false;
   private zoomT = 0;
@@ -324,9 +337,8 @@ export class GameEngine implements CombatHost {
       onEngine: (e) => this.setEngine(e),
       onStress: (n) => (n > 0 ? this.stressTest(n) : this.exitStress()),
     });
-    // the controls card shares the bottom-right corner with the dock: show it only when the dock is hidden
-    this.dashboard.onVisibility = (v) => this.hud.setControlsVisible(!v);
-    this.hud.setControlsVisible(false);
+    // the controls card now lives on the left, clear of the dock: always visible (H hides it)
+    this.hud.setControlsVisible(true);
     this.endModal = new EndModal(document.body);
     void this.connectBackend();
 
@@ -384,6 +396,8 @@ export class GameEngine implements CombatHost {
     window.addEventListener('keydown', (e) => {
       if (e.repeat) return;
       if (e.code === 'KeyM') this.audio.toggleMute();
+      if (e.code === 'KeyV') this.cycleFlashMode();
+      if (e.code === 'KeyH') this.hud.toggleControls();
       // demo hotkeys that work without freeing the mouse: B cycles engine, N cycles stress test
       if (e.code === 'KeyB' && this.intel && this.intelEngines.length) {
         const i = this.intelEngines.indexOf(this.intel.engine);
@@ -530,9 +544,24 @@ export class GameEngine implements CombatHost {
     this.hud.floatText(x, y, z, text, color, size);
   }
 
-  /** Anime impact frame: a brief inverted, high-contrast flash of the whole canvas. */
+  /**
+   * Impact frame. Photosensitivity-safe by default: 'soft' = a brief brightness pulse; 'full' = the
+   * anime inverted high-contrast flash; 'off' = none. V cycles; the choice is remembered.
+   */
   impact(seconds: number): void {
-    this.impactT = Math.max(this.impactT, seconds);
+    if (this.flashMode === 'off') return;
+    this.impactT = Math.max(this.impactT, Math.min(seconds, 0.09));
+  }
+
+  private cycleFlashMode(): void {
+    this.flashMode = this.flashMode === 'soft' ? 'full' : this.flashMode === 'full' ? 'off' : 'soft';
+    try {
+      localStorage.setItem(FLASH_KEY, this.flashMode);
+    } catch {
+      /* private mode: setting just won't persist */
+    }
+    const p = this.player.pos;
+    this.floatText(p.x, 3, p.z, `IMPACT FLASHES: ${this.flashMode.toUpperCase()}`, '#ffffff', 15);
   }
 
   // ------------------------------------------------------------------ light-slash lines
@@ -733,6 +762,11 @@ export class GameEngine implements CombatHost {
         this.serverMode = 'hosted';
         this.dashboard.setMode('hosted', []);
         this.hud.setModeBadge(health ? 'hosted' : 'offline');
+        // the hosted API still serves the real offline benchmark CSV — show it in the dock
+        if (health) {
+          const bench = await getBenchmarks();
+          if (bench) this.dashboard.setBenchmarks(bench);
+        }
         // backend unreachable (not merely hosted): keep probing so starting it later upgrades live,
         // backing off 4 s → 30 s so an absent backend doesn't spam the network log
         if (health === null) {
@@ -778,7 +812,11 @@ export class GameEngine implements CombatHost {
     const impactOn = this.impactT > 0;
     if (impactOn !== this.impactOn) {
       this.impactOn = impactOn;
-      this.renderer.domElement.style.filter = impactOn ? 'invert(1) grayscale(1) contrast(2.6)' : '';
+      this.renderer.domElement.style.filter = !impactOn
+        ? ''
+        : this.flashMode === 'full'
+          ? 'invert(1) grayscale(1) contrast(2.6)'
+          : 'brightness(1.5) contrast(1.2) saturate(0.6)';
     }
     // hit-combo counter decays after 2.4 s without a landed hit
     if (this.hitCombo > 0) {
@@ -1218,7 +1256,6 @@ export class GameEngine implements CombatHost {
     this.ult = { style, phase: style === 0 ? 'cut' : style === 1 ? 'rise' : 'flurry', i: 0, t: 0, center: c };
     this.ultFocus.copy(c);
     this.weapons.consumeSeverance();
-    this.floatText(c.x, 4.4, c.z, ULT_NAMES[style], STANCE_CSS[style], 26);
     this.hud.banner(ULT_NAMES[style], ULT_SUBS[style], STANCE_CSS[style], 1.6);
     this.impact(0.06);
     this.bloomDuck = 0.4;
@@ -1310,7 +1347,7 @@ export class GameEngine implements CombatHost {
         // a colossal blade of light: from the sky straight down onto the target
         this.lineA.set(c.x, 34, c.z);
         this.lineB.set(c.x, 0.2, c.z);
-        this.spawnLine(this.lineA, this.lineB, amber, 1.4, 1.1);
+        this.spawnLine(this.lineA, this.lineB, amber, 1.4, 0.6);
         this.audio.iai();
         this.impact(0.05);
       }
@@ -1328,9 +1365,9 @@ export class GameEngine implements CombatHost {
           this.clampArena(this.lineB, 0.6);
           this.spawnLine(this.lineA, this.lineB, amber, 2.4, 0.22);
         }
-        for (const l of this.slashLines) if (l.mesh.visible && l.thick > 1) l.flash = 0.4;
+        for (const l of this.slashLines) if (l.mesh.visible && l.thick > 0.5) l.flash = 0.4;
         // guard-breaker: crushing posture damage to everything under the blade (before the true hit)
-        for (const b of this.bosses) b.applyRadial(c.x, c.z, SEVERANCE_RADIUS, 0, b.maxPosture * 0.55, this);
+        for (const b of this.bosses) b.applyRadial(c.x, c.z, SEVERANCE_RADIUS, 0, b.maxPosture * 0.3, this);
         this.swarm.applyRadial(c.x, c.z, SEVERANCE_RADIUS, 0, 120, this, 20);
         this.player.y = 0;
         this.ultLand(c, 3.2);
@@ -1403,12 +1440,12 @@ export class GameEngine implements CombatHost {
     p.releaseSeverance(this.weapons.stance); // emits the true-damage 360° slash event (once)
     p.pos.x = px;
     p.pos.z = pz;
-    this.impact(style === 1 ? 0.12 : 0.09);
+    this.impact(0.08);
     this.swarm.vaporizeBolts(x, z, SEVERANCE_RADIUS + 0.5);
     this.audio.severance();
     const cols = style === 0 ? STANCE_COLORS : [STANCE_COLORS[style], 0xffffff, STANCE_COLORS[style]];
     for (let k = 0; k < 3; k++) {
-      this.fx.wall(x, z, cols[k], SEVERANCE_RADIUS * (0.86 + k * 0.07), 0.6 + k * 0.12, (style === 1 ? 2.2 : 1.3) - k * 0.3);
+      this.fx.wall(x, z, cols[k], SEVERANCE_RADIUS * (0.86 + k * 0.07), 0.6 + k * 0.12, (style === 1 ? 1.6 : 1.3) - k * 0.3);
       this.fx.ring(x, z, cols[k], SEVERANCE_RADIUS + k * 0.6, 0.55 + k * 0.15);
       this.fx.burst(x, 1.2, z, 24, cols[k], 16, 0.7, 0.12, 0.4, 1.3);
     }
@@ -1504,7 +1541,9 @@ export class GameEngine implements CombatHost {
     const tk = this.camTall;
     const dist = (CAM_DIST + tk * 1.1 + ultPull) * (1 - 0.42 * zoomK) * (1 - 0.18 * this.sevZoom) - this.recoil * 0.6;
     const pitch = this.camPitch * (1 - 0.75 * zoomK) - 0.05 * zoomK;
-    const shoulder = CAM_SHOULDER * (1 + 0.6 * zoomK + tk * 0.3);
+    // locked on: shift further over the shoulder so our own body doesn't sit on the target's torso/arms
+    this.camLockSh += ((this.lock && !this.ult ? 1 : 0) - this.camLockSh) * 0.08;
+    const shoulder = CAM_SHOULDER * (1 + 0.6 * zoomK + tk * 0.3) + this.camLockSh * 1.05 * (1 - zoomK);
     const pivotY = p.y * 0.5 + CAM_LOOK_Y - 0.5 * zoomK + tk * 0.45;
     const px = p.x + rx * shoulder;
     const pz = p.z + rz * shoulder;

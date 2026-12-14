@@ -19,6 +19,13 @@ const PERIL_HOLD_CHANCE = 0.35;
 /** Combo -> perilous thrust mix-up: wind-up after the feint cancel. */
 const FEINT_WINDUP = 0.62;
 
+/** cos(65°): a boss combo blow only connects inside this arc of its committed strike direction. */
+const COMBO_ARC_COS = Math.cos((65 * Math.PI) / 180);
+/** Bosses guard this share of plain slashes while idle/recovering (more when mashed). */
+const BOSS_BLOCK = 0.5;
+/** Posture a plain slash deals to a boss (deflects / ripostes / Iai / punish windows deal full). */
+const SLASH_POSTURE_VS_BOSS = 0.45;
+
 /** Hidden-phase transformation length (collapse → rise). */
 const RESURRECT_TIME = 3.6;
 /** Apotheosis Nova: charge time and safe-zone radius. */
@@ -110,8 +117,8 @@ export const VANGUARD: BossDef = {
   key: 'vanguard',
   name: 'BIO-RONIN VANGUARD',
   radius: 1.0,
-  hp: 380,
-  posture: 190,
+  hp: 520,
+  posture: 200,
   // Phase 2 "Twin-Fang": draws a second blade — 5-hit string with a held 3rd beat to bait early deflects
   phases: 2,
   combo1: [0.42, 0.48, 0.58],
@@ -136,8 +143,8 @@ export const COLOSSUS: BossDef = {
   key: 'colossus',
   name: 'MRSA-OMEGA COLOSSUS',
   radius: 2.2,
-  hp: 760,
-  posture: 280,
+  hp: 1000,
+  posture: 300,
   phases: 2,
   // Phase 1: slash -> slash -> DELAYED heavy slam (hold your deflect!)
   // Phase 2: 4-hit accelerating flurry, each wind-up shorter than the last (Genichiro rhythm)
@@ -276,6 +283,11 @@ export class Boss {
   private prevAir = false;
   private kunaiFan = false;
   private shadesDone = false;
+  /** guaranteed opening: while > 0 the boss can't block or parry (pin, buried, exhausted, recoil) */
+  private punishT = 0;
+  private novaPulse = 0;
+  /** recent slashes taken (decays) — drives block chance and guard-counters */
+  private mashHits = 0;
   private readonly announced = new Set<string>();
   /** Vanguard's second blade (Twin-Fang, phase 2) */
   private bladeL: THREE.Object3D | null = null;
@@ -702,7 +714,7 @@ export class Boss {
       this.blinkSlash = false;
       this.state = 'combo_windup';
       this.timer = 0.2;
-      return 1;
+      return 0; // being countered is not a landed hit (no charge, no resistance, no Harmony)
     }
 
     if (ev.trueDamage) {
@@ -720,15 +732,20 @@ export class Boss {
       this.fx.spray(this.pos.x, this.def.centerY * 0.6, this.pos.z, -dx, -dz, 6, 0xff6070, 9);
       return 1;
     }
+    // ---- Sekiro rule: a boss that isn't mid-attack GUARDS. Openings come from deflects (riposte),
+    // the Iai Flash, or a punish window (Mikiri pin, buried sword, exhaustion, deflect recoil) —
+    // never from mashing. Plain slashes also deal reduced posture to bosses.
+    const opener = !!(ev.riposte || ev.iai);
+    const guarded = (this.state === 'idle' || this.state === 'recover') && this.punishT <= 0;
+    if (ev.kind === 'slash') this.mashHits += 1;
     // Vanguard parry-counter: the more you spam slashes at it, the more it reads and parries them,
     // answering with an instant counter-cut (deflect it!). Iai Flash and ripostes can't be parried.
     if (this.def.hasBlink && ev.kind === 'slash') this.readAggro += 1;
     if (
       this.def.hasBlink &&
       ev.kind === 'slash' &&
-      !ev.iai &&
-      !ev.riposte &&
-      (this.state === 'idle' || this.state === 'recover') &&
+      !opener &&
+      guarded &&
       Math.random() < Math.min(0.6, 0.1 + this.readAggro * 0.07 + (this.phase >= 2 ? 0.1 : 0))
     ) {
       this.fx.spray(this.pos.x, this.def.centerY, this.pos.z, -dx, -dz, 18, 0xffd34d, 15);
@@ -745,19 +762,39 @@ export class Boss {
       this.blinkSlash = false;
       this.state = 'combo_windup';
       this.timer = 0.26;
-      return -1;
+      return 0; // a parried swing is not a landed hit
     }
-    if (ev.kind === 'slash' && !s.breaksGuard && this.state === 'idle' && Math.random() < 0.35) {
-      this.addPosture(s.postureDmg * 0.5, host);
-      this.fx.spray(this.pos.x, this.def.centerY * 0.6, this.pos.z, -dx, -dz, 8, 0xfff2b0, 9);
-      this.audio.guard();
-      host.floatText(this.pos.x, this.def.topY, this.pos.z, 'BLOCKED', '#ffe7a3', 15);
-      this.checkBreak(host);
-      return 1;
+    if (ev.kind === 'slash' && !opener && guarded) {
+      // block chance climbs with mashing; Amber's guard-break halves it instead of ignoring it
+      const mash = Math.min(0.3, Math.max(0, this.mashHits - 2) * 0.06);
+      const blockChance = (BOSS_BLOCK + mash) * (s.breaksGuard ? 0.5 : 1);
+      if (Math.random() < blockChance) {
+        this.addPosture(s.postureDmg * 0.15, host);
+        this.fx.spray(this.pos.x, this.def.centerY * 0.6, this.pos.z, -dx, -dz, 8, 0xfff2b0, 9);
+        this.audio.guard();
+        // a mashing streak earns a guard-counter (deflect it — then punish)
+        if (this.mashHits >= 4 && Math.random() < 0.45) {
+          host.floatText(this.pos.x, this.def.topY, this.pos.z, 'GUARD — COUNTER!', '#ffd34d', 17);
+          this.mashHits = 0;
+          this.hopT = 0;
+          this.comboLen = 1;
+          this.comboLeft = 0;
+          this.comboIdx = 0;
+          this.comboVariant = 'std';
+          this.blinkSlash = false;
+          this.state = 'combo_windup';
+          this.timer = this.def.key === 'colossus' ? 0.36 : 0.28;
+        } else {
+          host.floatText(this.pos.x, this.def.topY, this.pos.z, 'BLOCKED', '#ffe7a3', 15);
+          this.checkBreak(host);
+        }
+        return 0; // blocked swings are not landed hits
+      }
     }
     const dmg = weapons.damageFor(ev.stance, this.resist, (ev.mul ?? 1) * (ev.kind === 'slash' && ev.combo === s.comboLen - 1 ? 1.3 : 1));
     this.hp -= dmg.hp;
-    this.addPosture(dmg.posture, host);
+    // plain slashes chip posture; deflects, ripostes, the Iai and punish windows are what break it
+    this.addPosture(dmg.posture * (opener || this.punishT > 0 ? 1 : SLASH_POSTURE_VS_BOSS), host);
     const sparkCol = dmg.tag === 'resisted' ? 0x8899aa : dmg.tag === 'effective' ? 0xfff27a : 0xff6070;
     this.fx.spray(this.pos.x, this.def.centerY * 0.6, this.pos.z, -dx, -dz, 10, sparkCol, 10);
     if (dmg.tag === 'resisted') {
@@ -806,6 +843,7 @@ export class Boss {
     this.blinkSlash = false;
     this.state = 'recover';
     this.timer = seconds;
+    this.punishT = seconds; // stunned = open
     this.cd = Math.max(this.cd, 0.6);
   }
 
@@ -950,6 +988,8 @@ export class Boss {
       this.prevDash = player.dashing;
       this.prevAir = player.airborne;
       this.readAggro = Math.max(0, this.readAggro - dt * 0.35);
+      this.mashHits = Math.max(0, this.mashHits - dt * 1.3);
+      this.punishT = Math.max(0, this.punishT - dt);
       this.readDeflect = Math.max(0, this.readDeflect - dt * 0.06);
       this.readDash = Math.max(0, this.readDash - dt * 0.18);
       this.readJump = Math.max(0, this.readJump - dt * 0.15);
@@ -1132,10 +1172,10 @@ export class Boss {
         break;
       }
       case 'nova': {
-        // Apotheosis Nova: rises and charges; only the cyan sanctuary (or perfect dash i-frames) saves you
+        // Apotheosis Nova: rises and charges, then two pulses; the cyan sanctuary is the answer
         tvx = tvz = 0;
         faceTarget = false;
-        const k = 1 - Math.max(0, this.timer) / NOVA_TIME;
+        const k = this.novaPulse > 0 ? 1 : 1 - Math.max(0, this.timer) / NOVA_TIME;
         this.y = 0.7 + k * 3.2;
         if (Math.random() < dt * 14) {
           const a = Math.random() * Math.PI * 2;
@@ -1271,6 +1311,7 @@ export class Boss {
           // sword buried in the floor: a long, readable punish window
           this.toRecover(1.9);
           this.buried = true;
+          this.punishT = 1.9;
           host.floatText(this.pos.x, this.def.topY, this.pos.z, 'OPENING — PUNISH!', '#7ff8ff', 18);
         }
         break;
@@ -1296,7 +1337,9 @@ export class Boss {
           this.resolved = true;
           const heavy = this.comboIdx === this.comboLen - 1;
           this.fx.ring(this.pos.x + this.ldx * R * 1.2, this.pos.z + this.ldz * R * 1.2, 0xffd890, heavy ? 3.2 : 2.0, 0.22);
-          if (dist < def.reach) {
+          // the blow travels along its committed direction: a well-read sidestep can make it whiff
+          const inArc = (dx * this.ldx + dz * this.ldz) / dist > COMBO_ARC_COS || dist < R + 0.8;
+          if (dist < def.reach && inArc) {
             const o = host.incoming('normal', this.pos.x, this.pos.z, def.dmg[heavy ? 1 : 0], def.pdmg[heavy ? 1 : 0]);
             this.react(o, host, heavy);
           }
@@ -1937,34 +1980,57 @@ export class Boss {
   /** Apotheosis Nova: a cyan sanctuary appears somewhere in the arena; be inside it when the charge ends. */
   private startNova(player: Player, host: CombatHost): void {
     this.novaDone = true;
+    this.novaPulse = 0;
     this.state = 'nova';
     this.timer = NOVA_TIME;
-    // sanctuary across the arena from the player, so reaching it is a committed sprint
-    const a = Math.atan2(player.pos.z, player.pos.x) + Math.PI + (Math.random() - 0.5) * 1.4;
-    const d = 9 + Math.random() * 7;
-    this.safe.set(Math.cos(a) * d, Math.sin(a) * d);
+    // sanctuary 8–12 u from the PLAYER (always reachable in the 3.4 s charge: a sprint covers ~33 u),
+    // pointed away from the boss and kept inside the arena
+    const d = 8 + Math.random() * 4;
+    const lim = ARENA_RADIUS - SAFE_R - 1;
+    let a = Math.atan2(player.pos.z - this.pos.z, player.pos.x - this.pos.x) + (Math.random() - 0.5) * 1.6;
+    let sx = player.pos.x + Math.cos(a) * d;
+    let sz = player.pos.z + Math.sin(a) * d;
+    if (Math.hypot(sx, sz) > lim) {
+      // "away from the boss" points out of the arena (you're near the wall): aim inward instead
+      a = Math.atan2(-player.pos.z, -player.pos.x) + (Math.random() - 0.5) * 1.2;
+      sx = player.pos.x + Math.cos(a) * d;
+      sz = player.pos.z + Math.sin(a) * d;
+    }
+    const rr = Math.hypot(sx, sz);
+    if (rr > lim) {
+      sx *= lim / rr;
+      sz *= lim / rr;
+    }
+    this.safe.set(sx, sz);
     this.safeMesh.position.set(this.safe.x, 0.09, this.safe.y);
     this.safeMesh.scale.setScalar(SAFE_R);
     this.safeMesh.visible = true;
     this.audio.resurrect();
-    host.floatText(this.pos.x, this.def.topY + 1.6, this.pos.z, '☣ APOTHEOSIS NOVA — REACH THE CYAN SANCTUARY!', '#e0b0ff', 20);
+    host.floatText(this.pos.x, this.def.topY + 1.6, this.pos.z, '☣ APOTHEOSIS NOVA — GET INTO THE CYAN SANCTUARY (TWO PULSES)', '#e0b0ff', 20);
     host.shake(0.5);
   }
 
+  /** Two pulses 0.4 s apart: one dash's 0.2 s of i-frames can't cover both — the sanctuary is the answer. */
   private detonateNova(player: Player, host: CombatHost): void {
-    this.safeMesh.visible = false;
     this.fx.wall(this.pos.x, this.pos.z, 0xd080ff, 30, 0.9, 3);
     this.fx.wall(this.pos.x, this.pos.z, 0xffffff, 24, 0.6, 1.5);
     this.fx.burst(this.pos.x, 3, this.pos.z, 120, 0xd080ff, 22, 1.0, 0.22, 0.3, 2);
     host.shake(1.4);
-    host.impact(0.14);
+    host.impact(0.1);
     this.audio.severance();
     const safe = Math.hypot(player.pos.x - this.safe.x, player.pos.z - this.safe.y) < SAFE_R;
     if (safe) host.floatText(player.pos.x, 2.8, player.pos.z, 'SANCTUARY', '#7ff8ff', 22);
-    else host.incoming('nova', this.pos.x, this.pos.z, 45, 55);
+    else host.incoming('nova', this.pos.x, this.pos.z, 24, 30);
+    this.novaPulse++;
+    if (this.novaPulse < 2) {
+      this.timer = 0.4; // the second pulse
+      return;
+    }
+    this.safeMesh.visible = false;
     // the Nova spends it: grounded, exhausted, wide open
     this.y = 0;
     this.toRecover(2.6);
+    this.punishT = 2.6;
     this.hopT = 0;
     host.floatText(this.pos.x, this.def.topY, this.pos.z, 'EXHAUSTED — STRIKE NOW!', '#7ff8ff', 20);
   }
@@ -2016,6 +2082,7 @@ export class Boss {
       if (this.checkBreak(host)) return;
       if (finalHit) {
         this.toRecover(0.5);
+        this.punishT = 0.7; // deflected the finisher: rocked back, open
         this.vx = -this.ldx * 7;
         this.vz = -this.ldz * 7;
       }
@@ -2027,7 +2094,10 @@ export class Boss {
       const pin = this.def.hasBlink;
       host.floatText(this.pos.x, this.def.topY, this.pos.z, pin ? 'MIKIRI — PINNED!' : 'MIKIRI COUNTER', '#7ff8ff', 24);
       // the Vanguard's piercing thrust gets its blade pinned underfoot: a longer opening
-      if (!this.checkBreak(host)) this.toRecover(pin ? 1.9 : 1.4);
+      if (!this.checkBreak(host)) {
+        this.toRecover(pin ? 1.9 : 1.4);
+        this.punishT = pin ? 1.9 : 1.4; // the Mikiri opening is guaranteed: no parries, no blocks
+      }
     }
   }
 

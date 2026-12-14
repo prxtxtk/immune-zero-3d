@@ -64,9 +64,11 @@ export class EndModal {
         ? `${STANCES[worst].short} (${STANCES[worst].name}) peaked at ${r.peakPerStance[worst].toFixed(0)}%: over-use selected for resistant pathogens, the same pressure that turned methicillin-sensitive staph into MRSA.`
         : rawHits < MIN_VERDICT_HITS
           ? `Too few strikes (${rawHits}) for a clinical verdict — like a course of antibiotics stopped on day one. Land ${MIN_VERDICT_HITS}+ hits and rotate stances to see how resistance responds.`
-          : topShare > 0.85
+          : topShare > 0.6
             ? `${STANCES[r.hitsPerStance.indexOf(Math.max(...r.hitsPerStance))].short} carried ${(topShare * 100).toFixed(0)}% of your hits. It stayed under ${RESIST_THRESHOLD}% this time, but leaning on one "drug" is exactly how resistance starts in a longer infection.`
-            : `You never let a stance cross ${RESIST_THRESHOLD}% — rotating "antibiotics" kept the swarm susceptible. That is antimicrobial stewardship.`;
+            : r.stanceSwitches < 3
+              ? `Resistance peaked at ${Math.max(...r.peakPerStance).toFixed(0)}% — the infection ended before it could adapt. In a longer course, deliberately rotating stances (antibiotics) is what keeps them working.`
+              : `You rotated stances ${r.stanceSwitches} times and never let one cross ${RESIST_THRESHOLD}% — the swarm stayed susceptible. That is antimicrobial stewardship.`;
     const row = (k: string, v: string) =>
       `<div class="flex justify-between py-1 border-b border-white/5"><span class="text-slate-400">${k}</span><span class="text-white font-semibold tabular-nums">${v}</span></div>`;
     const stanceBars = [0, 1, 2]

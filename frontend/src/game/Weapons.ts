@@ -49,9 +49,10 @@ export const STANCES: readonly StanceDef[] = [
     name: 'Phage-Breaker',
     short: 'AMBER',
     color: STANCE_COLORS[1],
-    hpDmg: 24,
-    postureDmg: 40,
-    dur: 0.5,
+    // heavy guard-breaker: biggest single hit, but slower and no longer the best at everything
+    hpDmg: 21,
+    postureDmg: 30,
+    dur: 0.56,
     activeAt: 0.4,
     arc: (175 * Math.PI) / 180,
     range: 4.3,
@@ -64,8 +65,9 @@ export const STANCES: readonly StanceDef[] = [
     name: 'CRISPR-Tempo',
     short: 'EMERALD',
     color: STANCE_COLORS[2],
-    hpDmg: 8,
-    postureDmg: 10,
+    // tempo: highest damage per second and the widest deflect window, in small bites
+    hpDmg: 9.5,
+    postureDmg: 12,
     dur: 0.2,
     activeAt: 0.4,
     arc: (95 * Math.PI) / 180,
@@ -78,7 +80,7 @@ export const STANCES: readonly StanceDef[] = [
 ];
 
 /** AMR tuning (CLAUDE.md §5). */
-export const RESIST_GAIN_PER_HIT = 2.2;
+export const RESIST_GAIN_PER_HIT = 2.8;
 export const RESIST_DECAY_PER_SEC = 3.5;
 export const RESIST_THRESHOLD = 60;
 /** Resisted stance posture damage multiplier (‑70%). */

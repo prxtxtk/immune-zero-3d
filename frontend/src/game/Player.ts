@@ -14,6 +14,8 @@ const DASH_SPEED = 25;
 export const IAI_CHARGE = 0.42;
 const IAI_TIME = 0.14;
 const IAI_DIST = 7.5;
+/** Iai Flash is a finisher, not a spam button. */
+export const IAI_COOLDOWN = 3.5;
 /** Riposte: window after a perfect deflect where the next slash hits much harder. */
 export const RIPOSTE_WINDOW = 1.1;
 const DASH_TIME = 0.2; // i-frames (CLAUDE.md §5)
@@ -25,7 +27,9 @@ const MAX_POSTURE = 100;
 /** cos(100°): a HELD guard covers a 200° frontal arc (a perfect deflect works from any side). */
 const GUARD_ARC_COS = Math.cos((100 * Math.PI) / 180);
 /** A tap keeps the guard up at least this long, so the full deflect window is always live. */
-const GUARD_TAP_HOLD = 0.3;
+const GUARD_TAP_HOLD = 0.22;
+/** After taking a hit: brief invulnerability so stacked swings can't chain-kill. */
+const HIT_IFRAMES = 0.45;
 
 export const SHOCKWAVE_COOLDOWN = 8;
 export const WHIRL_COOLDOWN = 6;
@@ -78,6 +82,12 @@ export class Player {
   private guardHoldT = 0;
   /** did the current guard press make contact (deflect / block)? */
   private lastPressContact = false;
+  /** was the last guard press a mash press (sticky until a calm gap) */
+  private lastPressMash = false;
+  /** post-hit invulnerability remaining */
+  private hitIFrameT = 0;
+  /** Iai Flash cooldown remaining (s) */
+  iaiCd = 0;
   private dashT = 0;
   private dashCd = 0;
   readonly dashDir = new THREE.Vector2();
@@ -216,8 +226,8 @@ export class Player {
     this.runT = this.stepT = this.bank = 0;
     this.sprinting = this.ultCutting = false;
     this.lmbHoldT = this.iaiT = this.iaiCharge = this.riposteT = 0;
-    this.guardHoldT = this.deflectPenalty = 0;
-    this.lastPressContact = false;
+    this.guardHoldT = this.deflectPenalty = this.hitIFrameT = this.iaiCd = 0;
+    this.lastPressContact = this.lastPressMash = false;
     this.iaiReadyFired = false;
     this.model.root.visible = true;
     this.model.trail.reset();
@@ -240,6 +250,8 @@ export class Player {
     this.shockCd = Math.max(0, this.shockCd - dt);
     this.whirlCd = Math.max(0, this.whirlCd - dt);
     this.riposteT = Math.max(0, this.riposteT - dt);
+    this.hitIFrameT = Math.max(0, this.hitIFrameT - dt);
+    this.iaiCd = Math.max(0, this.iaiCd - dt);
     if (this.shockT > 0) this.shockT -= dt;
     if (this.ultPhase === 2) {
       this.ultT -= dt;
@@ -289,8 +301,14 @@ export class Player {
     if (pressed || (wantGuard && !this.guarding)) {
       // fair anti-mash: only a re-press after a *whiffed* press (nothing deflected or blocked) shrinks
       // the window — rapid correct deflects (kunai volleys, flurries) are never punished
-      const quick = this.time - this.lastGuardPress < 0.3;
-      this.deflectPenalty = quick && !this.lastPressContact ? Math.min(0.5, this.deflectPenalty + 0.25) : 0;
+      // a re-press within 0.55 s of a press that met NOTHING is a mash press: its window is cut to 25%.
+      // Once you whiff, spam stays penalised until you stop for half a second; a reader's presses each
+      // meet an attack (deflect or block), so rhythm deflects (kunai volleys, flurries) keep full windows.
+      // Mash mode is sticky: once in it, a lucky deflect doesn't clear it — only a calm 0.55 s gap does.
+      const quick = this.time - this.lastGuardPress < 0.55;
+      const mash = quick && (!this.lastPressContact || this.lastPressMash);
+      this.deflectPenalty = mash ? 0.75 : 0;
+      this.lastPressMash = mash;
       this.lastPressContact = false;
       this.guardStart = this.time;
       this.lastGuardPress = this.time;
@@ -364,7 +382,7 @@ export class Player {
     }
 
     // --- Iai Flash: keep holding LMB after a slash to charge, release to dash-cut through the line
-    const holding = input.isDown('Mouse0') && canAct && !this.airborne && !this.guarding && this.dashT <= 0 && this.iaiT <= 0;
+    const holding = input.isDown('Mouse0') && canAct && !this.airborne && !this.guarding && this.dashT <= 0 && this.iaiT <= 0 && this.iaiCd <= 0;
     if (holding) {
       this.lmbHoldT += dt;
       this.iaiCharge = Math.min(1, Math.max(0, (this.lmbHoldT - 0.12) / (IAI_CHARGE - 0.12)));
@@ -524,6 +542,7 @@ export class Player {
     this.iaiDir.set(Math.sin(yaw), Math.cos(yaw));
     this.iaiFrom.set(this.pos.x, this.pos.z);
     this.iaiT = IAI_TIME;
+    this.iaiCd = IAI_COOLDOWN;
     this.yaw = yaw;
     this.slashT = 0;
     this.slashFired = true;
@@ -569,6 +588,8 @@ export class Player {
     if (this.dead) return 'evade';
     // i-frames while locked in our own Lysis Deathblow or the Phage Severance charge/release
     if (this.lockT > 0 || this.ultPhase > 0 || this.iaiT > 0) return 'evade';
+    // post-hit invulnerability (not for ground hazards / the Nova, which are about positioning)
+    if (this.hitIFrameT > 0 && kind !== 'nova') return 'evade';
     const tx = srcX - this.pos.x;
     const tz = srcZ - this.pos.z;
     const tl = Math.hypot(tx, tz) || 1;
@@ -606,7 +627,7 @@ export class Player {
       }
       const facing = (Math.sin(this.yaw) * tx + Math.cos(this.yaw) * tz) / tl;
       if (facing > GUARD_ARC_COS) {
-        this.lastPressContact = true;
+        // a block is NOT "contact" for the anti-mash rule — only a real deflect proves the read
         this.posture += postureDmg;
         this.postureIdle = 0;
         this.parryFlash = 0.35;
@@ -626,6 +647,7 @@ export class Player {
 
   private takeHit(hpDmg: number, postureDmg: number, dirX: number, dirZ: number): Outcome {
     this.guardHoldT = 0;
+    this.hitIFrameT = HIT_IFRAMES;
     this.hp -= hpDmg;
     this.posture = Math.min(MAX_POSTURE - 1, this.posture + postureDmg * 0.4);
     this.postureIdle = 0;

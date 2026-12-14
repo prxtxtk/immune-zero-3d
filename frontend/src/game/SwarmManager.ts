@@ -19,8 +19,8 @@ import {
 
 export const SWARM_CAP = 192;
 const BOLT_CAP = 96;
-/** cos(105°): melee pathogens may only start a swing from inside this arc of the player's facing. */
-const FAIR_ARC_COS = Math.cos((105 * Math.PI) / 180);
+/** cos(80°): melee pathogens only swing (and only connect) from inside this arc of the player's facing. */
+const FAIR_ARC_COS = Math.cos((80 * Math.PI) / 180);
 const GLYPH_POOL = 10;
 const MAX_THREATS = 32;
 const ELITE_RIGS = 4;
@@ -784,7 +784,9 @@ export class SwarmManager {
         this.timer[i] -= dt;
         if (!this.resolved[i] && this.timer[i] <= 0.1) {
           this.resolved[i] = 1;
-          if (dist < d.reach + 0.35) {
+          // fair-play re-check at the moment of impact: a blow from outside the arc (off-screen) whiffs
+          const facingNow = -(fsx * ux + fsz * uz) > FAIR_ARC_COS;
+          if (dist < d.reach + 0.35 && facingNow) {
             const o = host.incoming('normal', this.x[i], this.z[i], d.dmg, d.pdmg);
             this.react(i, o, host);
           }

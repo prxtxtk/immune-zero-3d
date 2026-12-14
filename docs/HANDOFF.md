@@ -7,7 +7,7 @@ Updated after every slice. Newest entry on top.
 ## ▶ CURRENT STATUS (2026-12-14)
 
 ### 1. Latest commit & completed slices
-- **HEAD:** tag **`polish-parry`** (branch `main`, remote `origin` = github.com/prxtxtk/immune-zero-3d).
+- **HEAD:** tag **`polish-critic`** (branch `main`, remote `origin` = github.com/prxtxtk/immune-zero-3d).
 - Done: `slice-0` → `slice-1a` → `slice-1a2` → `slice-1a3` → `slice-1b` → `slice-1c` → `slice-2` → `slice-3` → `85f6ac6` (dashboard hint fix) → `polish-1` → `polish-bosses` → `polish-critique` → `polish-critique-2` → **`slice-4`**. **All slices in CLAUDE.md §9 are complete.**
 - **Deployed (2026-12-14):** GitHub https://github.com/prxtxtk/immune-zero-3d (public, MIT) · frontend https://immune-zero-3d.vercel.app (Vercel project `immune-zero-3d`, root `frontend`, `VITE_API_BASE` = Render URL, Vercel GitHub app installed → **auto-deploys on push to main**) · API https://immune-zero-3d-api.onrender.com (Render Blueprint `immune-zero-3d` from the public repo URL, `CORS_ORIGINS=https://immune-zero-3d.vercel.app`; **not** Git-connected → redeploy with *Manual Deploy* after backend changes).
 - **Leaderboard DB (2026-12-14):** Neon Postgres project `immune-zero-3d` (free plan, **AWS US West 2 / Oregon** = same region as Render), database `neondb`, role `neondb_owner`, compute `ep-misty-cell-arn5nkqr`. Render `DATABASE_URL` = the **direct** (non-pooler) connection string with `sslmode=require&channel_binding=require` (pasted by the owner; never in git). Direct, because the backend keeps its own small SQLAlchemy pool and psycopg 3 prepares statements; the pooled endpoint isn't needed. psycopg 3.3.10 bundles libpq 18 (supports channel_binding). Verified: Render redeploy of `d866ad0` live → `POST /api/runs` 201 → Neon's table editor shows `runs` (auto-created by `init_db`) with row `neon-check` → the live Vercel page reads it back (200, CORS OK). Runs now survive Render restarts and redeploys. The `neon-check` test row was then deleted (Neon SQL editor, `DELETE … WHERE id = 1 AND player_name = 'neon-check'`); the live leaderboard starts empty.
@@ -51,6 +51,13 @@ $env:LOCAL_INTEL_MODE='true';  .venv\Scripts\python.exe -m pytest tests\test_ws_
 .venv\Scripts\python.exe -m ml.export_openvino
 .venv\Scripts\python.exe -m ml.benchmark
 ```
+
+---
+
+## polish-critic — independent critic review + fixes  ✅ (2026-12-14)
+
+An independent critic agent (fresh context, no access to this conversation) played the dev build live and read the code: **5.8/10 overall**, full report + per-parameter scores in `docs/GAMER_CRITIQUE_2.md`. Its two critical findings were confirmed in code: plain slashes broke boss posture faster than deflects (Amber 40 posture/hit vs 28–42 per deflect, and Amber bypassed boss blocks), and the anti-mash rule let a 320 ms RMB spam land 72% perfect deflects.
+Fixed and re-measured live: F1 bosses guard + guard-counter, 45% slash posture vs bosses, punish windows, HP/posture up (Vanguard mash: still Phase 1 after 40 s, was dead in 10.3 s; realistic Colossus mash: the player dies in 8.8 s). F2 sticky mash-press rule (spam 72→30% perfect; kunai/flurry rhythms 100%). F3 stance rebalance; F4 Iai 3.5 s cooldown; F5 punish windows; F6 Nova sanctuary 9.6–12 u + two pulses; F7 lock-on shoulder; F8 controls card always visible (left); F9 honest stewardship verdict + resistance 2.8/hit; F10 0.45 s post-hit i-frames; F11 Sundering Sun 30% posture; F12 80° arc re-checked on impact; F14 hosted dock shows real benchmark CSV; F15 duplicate ult text; F16 soft impact flashes by default + V toggle; F17 counters/blocks aren't hits; F18 boss combo 65° arc. **Not fixed:** F13, F19–F21. **Not verified by a human:** feel and difficulty after these changes. Full table: the fix log at the end of `docs/GAMER_CRITIQUE_2.md`.
 
 ---
 

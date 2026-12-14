@@ -175,6 +175,25 @@ export class IntelDashboard {
 
   setBenchmarks(rows: BenchmarkRow[]): void {
     this.bench = rows;
+    if (this.mode !== 'local') this.showHostedBench();
+  }
+
+  /**
+   * Hosted mode can't run OpenVINO, but the measured results from docs/benchmarks.csv are real:
+   * show them (clearly labelled as an offline measurement), pitched as throughput + CPU headroom —
+   * per-tick latency (≈1–4 ms inside a 50 ms AI tick) is not something a player can feel.
+   */
+  private showHostedBench(): void {
+    const b = 64;
+    const int8 = this.bench.find((r) => r.engine === 'openvino_cpu_int8' && r.batch === b);
+    const pt = this.bench.find((r) => r.engine === 'pytorch_cpu' && r.batch === b);
+    if (!int8 || !pt) return;
+    this.hero.textContent = `${int8.mean_ms.toFixed(2)} ms`;
+    this.hero.style.color = latencyColor(int8.mean_ms);
+    this.heroSub.textContent = `OV INT8 CPU · ${b} agents · measured offline`;
+    this.speedup.textContent = `${(pt.mean_ms / int8.mean_ms).toFixed(1)}× vs PyTorch`;
+    this.speedupNote.textContent = 'offline bench · i5-12500H';
+    this.detail.textContent = `${Math.round(int8.agents_per_sec).toLocaleString()} agents/s · CPU ${pt.cpu_pct.toFixed(0)}% → ${int8.cpu_pct.toFixed(0)}% vs PyTorch — headroom for the game. Live engine switching runs with the local backend.`;
   }
 
   private bucket(batch: number): number {

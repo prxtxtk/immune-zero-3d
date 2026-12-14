@@ -245,17 +245,20 @@ export class HudOverlay {
       this.stanceCards.push(card);
     }
 
-    // --- bottom-right: controls + status
-    const ctl = el('div', 'hud-panel absolute bottom-4 right-4 px-3 py-2.5 text-[11px] leading-5 text-slate-300 w-[250px] max-[1150px]:hidden', root);
+    // --- left-middle: controls + status (always visible — it used to sit under the Intel dock; H hides it)
+    const ctl = el('div', 'hud-panel absolute left-4 top-[120px] px-3 py-2.5 text-[10.5px] leading-[18px] text-slate-300 w-[262px] max-h-[calc(100%-300px)] overflow-hidden max-[760px]:hidden', root);
     this.controlsEl = ctl;
     ctl.innerHTML = [
-      '<div class="tracking-[0.25em] text-slate-400 font-semibold mb-1">CONTROLS</div>',
-      '<div><b class="text-white">Mouse</b> look · <b class="text-white">WASD</b> move · <b class="text-white">LMB</b> slash</div>',
-      '<div><b class="text-white">RMB</b> guard — tap on impact to <span class="text-amber-300">DEFLECT</span></div>',
+      '<div class="flex justify-between tracking-[0.25em] text-slate-400 font-semibold mb-1"><span>CONTROLS</span><span class="tracking-normal text-slate-500">H hide</span></div>',
+      '<div><b class="text-white">WASD</b> move · <b class="text-white">Mouse</b> look · <b class="text-white">F</b> lock-on</div>',
+      '<div><b class="text-white">LMB</b> slash combo · <b class="text-white">hold LMB</b> → release = <span class="text-cyan-200">IAI FLASH</span></div>',
+      '<div><b class="text-white">RMB</b> tap on impact = <span class="text-amber-300">DEFLECT</span> → next slash = <span class="text-amber-300">RIPOSTE</span></div>',
       '<div><b class="text-white">Shift</b> dash · into <span class="text-rose-400">☣ thrust</span> = Mikiri</div>',
-      '<div><b class="text-white">Space</b> jump <span class="text-rose-400">☣ sweeps</span> · LMB in air = slam</div>',
-      '<div><b class="text-white">1/2/3 · Q/E · Wheel</b> stance · <b class="text-white">F / MMB</b> lock-on</div>',
-      '<div><b class="text-white">R</b> shockwave · <b class="text-white">C</b> whirlwind · <b class="text-amber-300">X</b> severance · <b class="text-white">M</b> mute</div>',
+      '<div><b class="text-white">Space</b> jump <span class="text-rose-400">☣ sweeps</span> · LMB mid-air = slam</div>',
+      '<div><b class="text-white">E</b> Deathblow a broken foe · <b class="text-white">1/2/3</b> stance</div>',
+      '<div><b class="text-white">R</b> shockwave · <b class="text-white">C</b> whirlwind · <b class="text-amber-300">X</b> stance ultimate</div>',
+      '<div class="text-slate-400">Bosses guard while idle — deflect, then punish.</div>',
+      '<div class="text-slate-500"><b>M</b> mute · <b>V</b> impact flashes · <b>Tab</b> Intel dock</div>',
     ].join('');
     this.statsText = el('div', 'mt-1.5 pt-1.5 border-t border-white/10 text-[10px] text-slate-400 tabular-nums', ctl);
 
@@ -438,9 +441,13 @@ export class HudOverlay {
     f.el.style.opacity = '1';
   }
 
-  /** The controls card is shown only while the Intel Dashboard dock is hidden (they share the corner). */
   setControlsVisible(v: boolean): void {
     this.controlsEl.style.display = v ? '' : 'none';
+  }
+
+  /** H: hide/show the controls card. */
+  toggleControls(): void {
+    this.setControlsVisible(this.controlsEl.style.display === 'none');
   }
 
   banner(title: string, sub: string, color: string, dur = 2.6): void {
