@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import os
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -18,6 +19,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -111,3 +113,22 @@ def benchmarks() -> list[dict[str, Any]]:
         return []
     with path.open(newline="", encoding="utf-8") as fh:
         return [{k.strip(): _coerce(v or "") for k, v in row.items() if k} for row in csv.DictReader(fh)]
+
+
+# ---------------------------------------------------------------- built frontend (one-process app)
+
+
+def frontend_dist() -> Path:
+    """frontend/dist from the repo, or from the PyInstaller bundle (sys._MEIPASS) when frozen."""
+    override = os.getenv("FRONTEND_DIST")
+    if override:
+        return Path(override)
+    bundle = getattr(sys, "_MEIPASS", None)
+    root = Path(bundle) if bundle else REPO_ROOT
+    return root / "frontend" / "dist"
+
+
+# Mounted LAST so /api/* and /ws/* (registered above) always win; `html=True` serves index.html at /.
+# Absent on Render (only the API is deployed there), so the hosted service is unchanged.
+if frontend_dist().is_dir() and os.getenv("SERVE_FRONTEND", "true").lower() == "true":
+    app.mount("/", StaticFiles(directory=frontend_dist(), html=True), name="frontend")

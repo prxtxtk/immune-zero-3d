@@ -33,3 +33,9 @@ frontend/.vite/
 Thumbs.db
 .DS_Store
 *.log
+
+# Desktop exe build (build_exe.ps1)
+.venv-pkg/
+build/
+dist/
+

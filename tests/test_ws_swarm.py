@@ -1,4 +1,4 @@
-"""Local Intel mode WebSocket tests — all 4 engines at B=64. Run:
+"""Local Intel mode WebSocket tests — all 5 engines at B=64. Run:
 
     $env:LOCAL_INTEL_MODE='true'; .venv\\Scripts\\python.exe -m pytest tests\\test_ws_swarm.py -v
 
@@ -29,7 +29,7 @@ from backend import db  # noqa: E402
 from backend.main import app  # noqa: E402
 from ml.grid_encoder import random_scene  # noqa: E402
 
-ENGINES = ["pytorch_cpu", "openvino_cpu_fp32", "openvino_cpu_int8", "openvino_igpu_fp16"]
+ENGINES = ["pytorch_cpu", "openvino_cpu_fp32", "openvino_cpu_int8", "openvino_igpu_fp16", "openvino_npu_or_auto"]
 TELEMETRY_KEYS = {"infer_ms", "encode_ms", "batch_size", "tick_fps", "cpu_pct", "engine", "device"}
 
 
@@ -47,7 +47,7 @@ def client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
     db.engine.dispose()
 
 
-def test_health_lists_all_four_engines(client: TestClient) -> None:
+def test_health_lists_all_engines(client: TestClient) -> None:
     body = client.get("/api/health").json()
     assert body["status"] == "ok"
     assert body["mode"] == "local_intel"
@@ -76,6 +76,25 @@ def test_engine_b64_contract(client: TestClient, engine: str) -> None:
     assert tel["tick_fps"] > 0
     if engine == "openvino_igpu_fp16":
         assert "GPU" in tel["device"] and "NVIDIA" not in tel["device"]
+    if engine == "openvino_npu_or_auto":
+        # NPU when present, else AUTO over Intel devices only — the dGPU is never a candidate
+        assert ("NPU" in tel["device"] or "AUTO" in tel["device"]) and "NVIDIA" not in tel["device"]
+
+
+def test_npu_or_auto_hands_over_to_an_intel_device(client: TestClient) -> None:
+    """AUTO starts on its CPU stand-in, then reports the Intel device actually executing."""
+    import time
+
+    msg = {"engine": "openvino_npu_or_auto", **scene(64)}
+    devices = []
+    with client.websocket_connect("/ws/swarm") as ws:
+        for _ in range(40):
+            ws.send_json(msg)
+            devices.append(ws.receive_json()["telemetry"]["device"])
+            time.sleep(0.05)
+    final = devices[-1]
+    assert "NVIDIA" not in final and "warm-up" not in final, final
+    assert "Intel" in final or "NPU" in final or "UHD" in final or "Iris" in final, final
 
 
 def test_engines_agree_with_pytorch(client: TestClient) -> None:
@@ -94,13 +113,14 @@ def test_live_engine_switching_on_one_connection(client: TestClient) -> None:
     msg = scene(32)
     with client.websocket_connect("/ws/swarm") as ws:
         seen = []
-        for eng in ["openvino_cpu_int8", "pytorch_cpu", "openvino_igpu_fp16", "openvino_cpu_fp32"]:
+        order = ["openvino_cpu_int8", "pytorch_cpu", "openvino_igpu_fp16", "openvino_npu_or_auto", "openvino_cpu_fp32"]
+        for eng in order:
             ws.send_json({"engine": eng, **msg})
             seen.append(ws.receive_json()["telemetry"]["engine"])
         # omitting "engine" keeps the last selection
         ws.send_json(msg)
         seen.append(ws.receive_json()["telemetry"]["engine"])
-    assert seen == ["openvino_cpu_int8", "pytorch_cpu", "openvino_igpu_fp16", "openvino_cpu_fp32", "openvino_cpu_fp32"]
+    assert seen == [*order, "openvino_cpu_fp32"]
 
 
 def test_max_batch_128_and_truncation(client: TestClient) -> None:

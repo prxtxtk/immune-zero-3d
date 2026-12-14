@@ -43,7 +43,18 @@ export interface BenchmarkRow {
 }
 
 const envBase = (import.meta.env.VITE_API_BASE as string | undefined)?.trim();
-export const API_BASE = (envBase && envBase.length > 0 ? envBase : 'http://localhost:8000').replace(/\/+$/, '');
+const LOCAL_PAGE_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+/**
+ * No VITE_API_BASE: the Vite dev server talks to the backend on :8000; a production build opened from
+ * a local host is being served BY the backend (FastAPI static mount / desktop exe), so use its origin.
+ */
+function defaultBase(): string {
+  if (!import.meta.env.DEV && LOCAL_PAGE_HOSTS.has(window.location.hostname) && window.location.protocol === 'http:') {
+    return window.location.origin;
+  }
+  return 'http://localhost:8000';
+}
+export const API_BASE = (envBase && envBase.length > 0 ? envBase : defaultBase()).replace(/\/+$/, '');
 
 const envWs = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
 /** ws(s)://<api host>/ws/swarm unless VITE_WS_URL overrides it. */

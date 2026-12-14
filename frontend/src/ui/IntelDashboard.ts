@@ -12,8 +12,9 @@ export const ENGINE_LABELS: Record<string, string> = {
   openvino_cpu_fp32: 'OV FP32 CPU',
   openvino_cpu_int8: 'OV INT8 CPU',
   openvino_igpu_fp16: 'OV FP16 iGPU',
+  openvino_npu_or_auto: 'OV INT8 NPU / AUTO',
 };
-const ENGINE_ORDER = ['pytorch_cpu', 'openvino_cpu_fp32', 'openvino_cpu_int8', 'openvino_igpu_fp16'];
+const ENGINE_ORDER = ['pytorch_cpu', 'openvino_cpu_fp32', 'openvino_cpu_int8', 'openvino_igpu_fp16', 'openvino_npu_or_auto'];
 const STRESS = [32, 64, 128];
 const SPARK_N = 60;
 
@@ -80,6 +81,7 @@ export class IntelDashboard {
     const pillRow = el('div', 'mt-2.5 grid grid-cols-2 gap-1.5', this.root);
     for (const e of ENGINE_ORDER) {
       const b = el('button', 'text-[11px] font-bold py-1.5 rounded border border-white/10 bg-white/5 cursor-pointer transition disabled:opacity-30 disabled:cursor-not-allowed', pillRow, ENGINE_LABELS[e]);
+      if (ENGINE_ORDER.length % 2 === 1 && e === ENGINE_ORDER[ENGINE_ORDER.length - 1]) b.classList.add('col-span-2');
       b.addEventListener('click', () => this.deps.onEngine(e));
       this.pills.set(e, b);
     }

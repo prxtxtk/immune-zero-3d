@@ -8,6 +8,10 @@ Engines (live-switchable per message via the "engine" field):
   openvino_cpu_fp32    OpenVINO IR FP32 on the CPU
   openvino_cpu_int8    OpenVINO IR INT8 (NNCF) on the CPU — AVX2/VNNI
   openvino_igpu_fp16   OpenVINO IR FP16 on the integrated Intel GPU (picked by DEVICE_TYPE, never the dGPU)
+  openvino_npu_or_auto OpenVINO IR INT8 on the Intel NPU when present, else AUTO over the Intel devices
+                       only (iGPU + CPU; a non-Intel dGPU that OpenCL exposes as GPU.N is never a candidate).
+                       AUTO serves the first ticks on the CPU while the iGPU compiles, then hands over; the
+                       dashboard label follows the live EXECUTION_DEVICES.
 
 OpenVINO engines run through `ov.AsyncInferQueue`; large batches are split across parallel infer
 requests when that measurably helps (see QUEUE_PLAN). Compiled models are cached on disk (CACHE_DIR)
@@ -44,7 +48,7 @@ MODELS_DIR = Path(os.getenv("SWARM_MODELS_DIR", str(REPO_ROOT / "ml" / "models")
 _cache_env = os.getenv("OV_CACHE_DIR", "")
 CACHE_DIR = Path(_cache_env) if _cache_env and Path(_cache_env).is_absolute() else MODELS_DIR / (_cache_env or "ov_cache")
 
-ENGINES = ("pytorch_cpu", "openvino_cpu_fp32", "openvino_cpu_int8", "openvino_igpu_fp16")
+ENGINES = ("pytorch_cpu", "openvino_cpu_fp32", "openvino_cpu_int8", "openvino_igpu_fp16", "openvino_npu_or_auto")
 DEFAULT_ENGINE = os.getenv("DEFAULT_ENGINE", "openvino_cpu_int8")
 MAX_AGENTS = 128  # IR dynamic batch range is [1..128]
 MAX_BULLETS = 32
@@ -55,6 +59,7 @@ QUEUE_PLAN: dict[str, tuple[int, int]] = {
     "openvino_cpu_fp32": (1, MAX_AGENTS + 1),
     "openvino_cpu_int8": (1, MAX_AGENTS + 1),
     "openvino_igpu_fp16": (1, MAX_AGENTS + 1),
+    "openvino_npu_or_auto": (1, MAX_AGENTS + 1),
 }
 
 _core: ov.Core | None = None
@@ -71,8 +76,25 @@ def _igpu() -> tuple[str | None, str]:
     c = core()
     for d in c.available_devices:
         if d.startswith("GPU") and str(c.get_property(d, "DEVICE_TYPE")).endswith("INTEGRATED"):
-            return d, c.get_property(d, "FULL_DEVICE_NAME")
+            return d, _device_name(d)
     return None, "no integrated GPU"
+
+
+def _npu_or_auto_target() -> str:
+    """'NPU' when the Intel NPU is present, else AUTO restricted to Intel devices (iGPU first, CPU)."""
+    c = core()
+    if "NPU" in c.available_devices:
+        return "NPU"
+    gpu, _ = _igpu()
+    return f"AUTO:{gpu},CPU" if gpu else "AUTO:CPU"
+
+
+def _device_name(device: str) -> str:
+    """FULL_DEVICE_NAME straight from OpenVINO (e.g. 'Intel(R) UHD Graphics (iGPU)')."""
+    try:
+        return str(core().get_property(device, "FULL_DEVICE_NAME"))
+    except Exception:  # noqa: BLE001 — an unknown device string still deserves a readable label
+        return device
 
 
 def _ir(precision: str) -> Path:
@@ -80,7 +102,7 @@ def _ir(precision: str) -> Path:
 
 
 def _cpu_label() -> str:
-    return str(core().get_property("CPU", "FULL_DEVICE_NAME"))
+    return _device_name("CPU")
 
 
 def available_engines() -> list[str]:
@@ -94,6 +116,8 @@ def available_engines() -> list[str]:
         out.append("openvino_cpu_int8")
     if _ir("fp16").is_file() and _igpu()[0] is not None:
         out.append("openvino_igpu_fp16")
+    if _ir("int8").is_file():
+        out.append("openvino_npu_or_auto")
     return out
 
 
@@ -103,10 +127,16 @@ def available_engines() -> list[str]:
 @dataclass
 class Engine:
     name: str
-    device: str
+    label: str
     run: Callable[[np.ndarray, np.ndarray], np.ndarray]
     compile_ms: float = 0.0
     extra: dict[str, Any] = field(default_factory=dict)
+    # dynamic label (AUTO: which device is executing right now); None = the fixed label
+    live_label: Callable[[], str] | None = None
+
+    @property
+    def device(self) -> str:
+        return self.live_label() if self.live_label else self.label
 
 
 def _make_torch() -> Engine:
@@ -148,7 +178,22 @@ def _make_ov(name: str, precision: str, device: str, label: str) -> Engine:
         queue.wait_all()
         return result["out"]
 
-    return Engine(name, label, run, (time.perf_counter() - t0) * 1000, {"jobs": jobs})
+    live_label = None
+    if device.startswith("AUTO"):
+        # AUTO hands over from its CPU warm-up to the target device: report what executes NOW.
+        def live_label() -> str:
+            try:
+                execs = [str(d) for d in compiled.get_property("EXECUTION_DEVICES")]
+            except Exception:  # noqa: BLE001
+                return label
+            names = []
+            for d in execs:
+                warm = d.startswith("(")
+                d = d.strip("()")
+                names.append(f"{_device_name(d)} [{d}]" + (" — AUTO warm-up" if warm else ""))
+            return f"{' + '.join(names)} · AUTO · OpenVINO {precision.upper()}"
+
+    return Engine(name, label, run, (time.perf_counter() - t0) * 1000, {"jobs": jobs, "target": device}, live_label)
 
 
 class EngineManager:
@@ -168,6 +213,10 @@ class EngineManager:
                 eng = _make_ov(name, "fp32", "CPU", f"{_cpu_label()} · OpenVINO FP32")
             elif name == "openvino_cpu_int8":
                 eng = _make_ov(name, "int8", "CPU", f"{_cpu_label()} · OpenVINO INT8")
+            elif name == "openvino_npu_or_auto":
+                target = _npu_or_auto_target()
+                lbl = f"{_device_name('NPU')} [NPU] · OpenVINO INT8" if target == "NPU" else f"{target} · OpenVINO INT8"
+                eng = _make_ov(name, "int8", target, lbl)
             else:
                 gpu, gname = _igpu()
                 assert gpu is not None

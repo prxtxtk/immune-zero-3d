@@ -54,6 +54,52 @@ $env:LOCAL_INTEL_MODE='true';  .venv\Scripts\python.exe -m pytest tests\test_ws_
 
 ---
 
+## desktop-exe — standalone offline `dist\ImmuneZero3D.exe`  ✅ (2026-12-15)
+
+**Built**
+- `backend/main.py` mounts `frontend/dist` with `StaticFiles(html=True)` at `/`, AFTER `/api/*` and `/ws/*`. The path is resolved from the repo, or from `sys._MEIPASS` when frozen (`FRONTEND_DIST` overrides). Nothing is mounted where `dist` is absent, so Render is unchanged.
+- `frontend/src/api/client.ts`: a production build opened from a local http host uses its own origin for the API and WS. The Vite dev build still uses `:8000`, and Vercel still uses `VITE_API_BASE`.
+- `backend/intel_swarm.py` gains a 5th engine, `openvino_npu_or_auto` (INT8 IR):
+  - It targets `NPU` when present. This laptop has none, so it uses `AUTO:<Intel iGPU>,CPU`.
+  - Plain `AUTO` was not used on purpose. OpenVINO lists the RTX 3050 here as `GPU.1`, and plain `AUTO` was still on its CPU stand-in after warm-up.
+  - Device labels come from `FULL_DEVICE_NAME`. The AUTO label follows the live `EXECUTION_DEVICES` and shows "AUTO warm-up" while on the CPU stand-in.
+  - The dashboard has a 5th pill, "OV INT8 NPU / AUTO".
+- `launcher.py`:
+  - Sets `LOCAL_INTEL_MODE=true` and forces a local SQLite DB plus a persistent OV cache in `%LOCALAPPDATA%\ImmuneZero3D`.
+  - Starts uvicorn in a thread on 127.0.0.1:8000, or a free port if 8000 is taken.
+  - Waits for `/api/health`, then opens an `msedge`/`chrome` `--app` window with its own profile, falling back to `webbrowser.open`. Closing the window stops the server.
+  - `IMMUNE_NO_WINDOW=true` runs it headless.
+- `build_exe.ps1` + `requirements-exe.txt`:
+  - `.venv-pkg` uses torch 2.14.1+cpu from the CPU index; the script asserts `torch.version.cuda is None`.
+  - PyInstaller 6.22.3 `--onefile --collect-all openvino`.
+  - Bundled data: `frontend/dist`, `swarm_policy.pt`, `ov_fp32`/`ov_fp16`/`ov_int8`, `docs/benchmarks.csv`.
+  - `.venv-pkg/`, `build/` and `dist/` are gitignored.
+- `tests/test_ws_swarm.py` now covers 5 engines, plus a test that AUTO hands over to an Intel device (never NVIDIA).
+
+**Verified**
+- Tests: local `pytest tests` 36 passed; hosted `test_api.py` 24 passed.
+- **`dist\ImmuneZero3D.exe` = 259,829,589 bytes (247.8 MB).** The bundle contains no CUDA/cuDNN/NVIDIA DLLs; the only matches are torch's `.py` stubs.
+- Exe headless: `/api/health` answered after a 15.2 s cold start (onefile extraction) with all 5 engines.
+- WebSocket, all 5 engines OK at B=64 and B=128. Median infer, B=64:
+
+  | Engine | Median infer (ms) |
+  |---|---|
+  | PyTorch | 3.88 |
+  | OV FP32 | 3.01 |
+  | OV INT8 | 1.98 |
+  | iGPU FP16 | 2.23 |
+  | AUTO on Intel UHD [GPU.0] | 2.78 |
+
+- Game served by the exe: LOCAL INTEL MODE · LIVE, about 24 Hz AI tick, and the AUTO label read "Intel(R) UHD Graphics (iGPU) [GPU.0] · AUTO · OpenVINO INT8". Every request went to 127.0.0.1:8000 only, and the console was clean.
+- Double-click launch: the Edge `--app` window appeared after 18–30 s; closing it exited the exe in 3.6 s (code 0) with no leftover processes.
+
+**Not verified**
+- A run with the network physically disconnected (only checked that no request leaves 127.0.0.1).
+- A machine with a real NPU.
+- A machine without the Python/Node toolchain (no fresh-PC test).
+
+---
+
 ## heal — Cytokine Flask (G)  ✅ (2026-12-14)
 
 - **G** drinks a flask: +35 HP, 2 charges, each spent charge refills after 20 s (one at a time, also mid-fight). Committed 0.75 s drink (slow walk, can't slash/guard/dash), HP lands at 0.45 s. A press at full HP doesn't spend a charge; a press with no charges shows "FLASK RECHARGING".

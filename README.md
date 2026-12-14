@@ -143,6 +143,21 @@ npm --prefix frontend run dev
 ```
 The HUD switches to **LOCAL INTEL MODE · LIVE**. Press **Tab** for the dashboard, **B** to cycle engines, and **N** to cycle the 32/64/128 stress test.
 
+### Desktop app — one offline `.exe` (game + backend + all 5 engines)
+```powershell
+powershell -ExecutionPolicy Bypass -File build_exe.ps1
+```
+Builds `frontend\dist`, creates `.venv-pkg` with pinned packages and **CPU-only PyTorch** (no CUDA DLLs), then runs PyInstaller `--onefile`. Output: `dist\ImmuneZero3D.exe` (about 248 MB). It needs the trained models in `ml\models` at build time; they are bundled inside.
+
+Double-click the exe and it does the rest:
+- starts FastAPI in local Intel mode on `127.0.0.1:8000` (or a free port);
+- serves the game from the same process, with no network needed;
+- opens a borderless Edge or Chrome `--app` window.
+
+Closing the window stops everything. The leaderboard (SQLite) and the OpenVINO compile cache live in `%LOCALAPPDATA%\ImmuneZero3D`.
+
+Engines: PyTorch FP32, OV FP32 CPU, OV INT8 CPU, OV FP16 iGPU, and **OV INT8 NPU / AUTO**. That last one uses the Intel NPU when present; otherwise it uses `AUTO` restricted to the Intel iGPU and CPU, so a discrete NVIDIA GPU is never picked.
+
 ### Tests
 ```powershell
 $env:LOCAL_INTEL_MODE='false'; .venv\Scripts\python.exe -m pytest tests\test_api.py -v
@@ -168,6 +183,7 @@ $env:LOCAL_INTEL_MODE='true'; .venv\Scripts\python.exe -m pytest tests\test_ws_s
 | 1 / 2 / 3 · Q / E · Wheel | Switch stance |
 | F / MMB | Lock-on |
 | R · C · X | Shockwave · Whirlwind · Phage Severance |
+| G | Cytokine Flask heal (+35 HP, 2 charges, each refills in 20 s) |
 | Tab · B · N · M | Intel Dashboard · cycle engine · cycle stress test · mute |
 
 ## Honest notes
