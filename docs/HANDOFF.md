@@ -7,9 +7,9 @@ Updated after every slice. Newest entry on top.
 ## ▶ CURRENT STATUS (2026-12-14)
 
 ### 1. Latest commit & completed slices
-- **HEAD:** tag **`polish-critique-2`** (branch `main`, local only — no remote configured).
-- Done: `slice-0` → `slice-1a` → `slice-1a2` → `slice-1a3` → `slice-1b` → `slice-1c` → `slice-2` → `slice-3` → `85f6ac6` (dashboard hint fix) → `polish-1` → `polish-bosses` → `polish-critique` → `polish-critique-2`.
-- **Pending: Slice 4** — `frontend/vercel.json`, `render.yaml`, `README.md` (Mermaid diagram + table from `docs/benchmarks.csv`), clean hosted start + fresh-clone smoke check.
+- **HEAD:** tag **`slice-4`** (branch `main`, local only — no remote configured).
+- Done: `slice-0` → `slice-1a` → `slice-1a2` → `slice-1a3` → `slice-1b` → `slice-1c` → `slice-2` → `slice-3` → `85f6ac6` (dashboard hint fix) → `polish-1` → `polish-bosses` → `polish-critique` → `polish-critique-2` → **`slice-4`**. **All slices in CLAUDE.md §9 are complete.**
+- Not done (needs you): push to a git remote, create the Render + Vercel projects and set their env vars, pick a project `LICENSE`.
 
 ### 2. Files modified in the latest work (`polish-1`)
 `frontend/src/game/`: `Arena.ts` (new), `Boss.ts`, `GameEngine.ts`, `Models.ts`, `Player.ts`, `SwarmManager.ts`, `ParticleFX.ts`, `Weapons.ts`, `AudioSynth.ts`, `types.ts` · `frontend/src/ui/HudOverlay.ts` · `frontend/src/style.css` · `docs/HANDOFF.md`.
@@ -49,6 +49,25 @@ $env:LOCAL_INTEL_MODE='true';  .venv\Scripts\python.exe -m pytest tests\test_ws_
 .venv\Scripts\python.exe -m ml.export_openvino
 .venv\Scripts\python.exe -m ml.benchmark
 ```
+
+---
+
+## Slice 4 — Deployment config + README  ✅ (2026-12-14)
+
+### Files
+- `frontend/vercel.json` — Vite framework, `npm ci` → `npm run build` → `dist`, SPA rewrite (except `/assets/`), immutable cache headers on hashed assets. Vercel project **Root Directory = `frontend`**; env `VITE_API_BASE=https://<render-service>.onrender.com`.
+- `render.yaml` — Blueprint, one free Python web service: `pip install -r backend/requirements-hosted.txt`, `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`, health check `/api/health`, `PYTHON_VERSION=3.11.9`, `LOCAL_INTEL_MODE=false`, and `DATABASE_URL` + `CORS_ORIGINS` as `sync: false` (set them in the dashboard). Without `DATABASE_URL`, the free tier's SQLite is wiped on every deploy.
+- `README.md` — problem (GRAM 2019 AMR burden), game features, Mermaid architecture of both modes, the **real `docs/benchmarks.csv` table** plus the live in-game B=64 numbers, Windows 11 setup for Mode A / Mode B / tests, deploy steps, controls, honest notes (Claude Code AI-assisted development, PPO ≈ teacher, what's unverified, UHD vs Iris Xe), third-party license table.
+- Requirements files were already pinned with `==` (hosted: 7 packages, zero ML; local: `-r hosted` + torch/openvino/nncf/onnx/numpy/psutil/gymnasium/websockets). Unchanged.
+
+### Verified
+- **Clean hosted start** (existing venv, `LOCAL_INTEL_MODE=false`, temp SQLite): `/api/health` → `{"status":"ok","mode":"hosted","engines":[]}`, `/api/benchmarks` → 8 rows, `POST /api/runs` → 201, leaderboard → 1 row.
+- **Fresh-clone smoke check** (`git clone` of commit `5edce01` into scratch): `npm ci` + `npm run build` → exit 0 (same bundle hash as the working copy). A new venv with **only** `requirements-hosted.txt` → no `torch/openvino/nncf/onnx/stable_baselines3` installed. `pytest tests\test_api.py` → **24 passed**. uvicorn hosted start → health `hosted`, 8 benchmark rows.
+- `frontend/vercel.json` parses as JSON.
+
+### Not verified
+- Real deploys to Render and Vercel (needs your accounts and a pushed remote). `render.yaml` was not run through Render's Blueprint validator.
+- Note: the spec file is committed as `Claude.md` (it opens as CLAUDE.md on Windows' case-insensitive file system).
 
 ---
 
